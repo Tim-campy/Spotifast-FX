@@ -578,6 +578,11 @@ pub struct App {
     soloist_bound_at: Option<Instant>,
     /// Music was playing on Soloist when it stopped.
     soloist_resume: bool,
+    /// The song, and where in it, a resume on our Soloist carries on with if
+    /// Spotify can't hand over what was playing: Soloist can't open contexts
+    /// such as `spotify:webapi:` lists, and Spotify either refuses the
+    /// transfer or accepts it and leaves Soloist stopped. Once accepted, when.
+    soloist_resume_track: Option<(String, u32, Option<Instant>)>,
     /// Setup was chosen in this run, not resumed from `session.json`.
     soloist_setup_chosen: bool,
     /// Setup is open for someone whose Soloist was already set up, who can
@@ -1138,6 +1143,8 @@ const SOLOIST_DEVICE_RETRY: Duration = Duration::from_secs(1);
 /// usually comes back. Only past this does it need the listener.
 pub(crate) const SOLOIST_PAIRING_GRACE: Duration = Duration::from_secs(20);
 /// The waits before Spotifast starts a stopped player again by itself.
+/// How long a resume Spotify accepted has to start on our Soloist.
+const SOLOIST_RESUME_CHECK: Duration = Duration::from_secs(4);
 const SOLOIST_RETRIES: [Duration; 3] = [
     Duration::from_secs(2),
     Duration::from_secs(10),
@@ -1406,6 +1413,7 @@ impl App {
             soloist_retries: 0,
             soloist_bound_at: None,
             soloist_resume: false,
+            soloist_resume_track: None,
             soloist_setup_chosen: false,
             soloist_setup_optional: false,
             local: LocalState::default(),
@@ -3656,10 +3664,13 @@ impl App {
                 self.selected_device = Some(id);
                 self.replay_queued_play();
             } else if std::mem::take(&mut self.soloist_select) {
-                let play = resume || self.now_playing().is_some_and(|now| now.playing);
-                self.transfer_remote(id, play);
+                if resume || self.now_playing().is_some_and(|now| now.playing) {
+                    self.resume_on_soloist(id);
+                } else {
+                    self.transfer_remote(id, false);
+                }
             } else if resume {
-                self.transfer_remote(id, true);
+                self.resume_on_soloist(id);
             } else if !self.local.is_active()
                 && self.selected_device.is_none()
                 && self
@@ -4825,6 +4836,7 @@ impl App {
     fn tick(&mut self, ctx: &egui::Context) {
         self.poll_custom_themes(ctx);
         self.retry_soloist_when_due(ctx);
+        self.check_soloist_resume();
         self.apply_soloist_prefs_when_due(ctx);
         if self.queued_play.is_some() && self.soloist_waiting() && !self.soloist_recovering() {
             self.soloist_give_up();
@@ -10463,20 +10475,35 @@ impl App {
                 }
                 self.poll_remote_soon();
             }
-            ApiResponse::Transferred { device_id, result } => match result {
-                Ok(()) => {
-                    self.selected_device = Some(device_id);
-                    self.show_devices = false;
-                    self.remote_command_at = Some(Instant::now());
-                    self.poll_remote_soon();
-                    self.refresh_devices();
+            ApiResponse::Transferred { device_id, result } => {
+                let resumed = self
+                    .soloist_resume_track
+                    .take()
+                    .filter(|_| self.soloist_device_id.as_deref() == Some(device_id.as_str()));
+                match (result, resumed) {
+                    (Ok(()), resumed) => {
+                        self.selected_device = Some(device_id);
+                        self.show_devices = false;
+                        self.remote_command_at = Some(Instant::now());
+                        self.poll_remote_soon();
+                        self.refresh_devices();
+                        // Accepted is not started: look again shortly.
+                        self.soloist_resume_track = resumed
+                            .map(|(uri, position_ms, _)| (uri, position_ms, Some(Instant::now())));
+                    }
+                    // Soloist came back but couldn't take what was playing:
+                    // the song carries on there by itself.
+                    (Err(error), Some((uri, position_ms, _))) => {
+                        log::info!("Resuming the song alone on Soloist: {error}");
+                        self.play_song_on_soloist(device_id, uri, position_ms);
+                    }
+                    (Err(error), None) => self.toast_error(
+                        // Translators: {error} is an error message.
+                        gettext(self.locale, "Couldn't switch device: {error}")
+                            .replace("{error}", &error.to_string()),
+                    ),
                 }
-                Err(error) => self.toast_error(
-                    // Translators: {error} is an error message.
-                    gettext(self.locale, "Couldn't switch device: {error}")
-                        .replace("{error}", &error.to_string()),
-                ),
-            },
+            }
             ApiResponse::QueueAdded { label: _, result } => match result {
                 Ok(()) => {
                     // Refresh the queue after the optimistic update.
@@ -12231,6 +12258,63 @@ impl App {
         }
         let play = self.now_playing().is_some_and(|now| now.playing);
         self.transfer_remote(device_id, play);
+    }
+
+    /// Moves playback to our Soloist, keeping the song in case Spotify
+    /// can't hand its context over (see `soloist_resume_track`).
+    fn resume_on_soloist(&mut self, device_id: String) {
+        self.soloist_resume_track = self
+            .now_playing()
+            .filter(|now| matches!(util::uri_kind(&now.uri), Some("track" | "episode")))
+            .map(|now| (now.uri, now.position_ms, None));
+        self.transfer_remote(device_id, true);
+    }
+
+    /// Plays one song on our Soloist, from `position_ms`, with no context.
+    fn play_song_on_soloist(&mut self, device_id: String, uri: String, position_ms: u32) {
+        self.selected_device = Some(device_id.clone());
+        self.backend.api(ApiRequest::Remote {
+            action: RemoteAction::Play,
+            device_id: Some(device_id),
+            play: Some(PlayRequest {
+                uris: vec![uri],
+                position_ms,
+                ..PlayRequest::default()
+            }),
+            position_ms,
+            percent: 0,
+            flag: false,
+            repeat: String::new(),
+        });
+        self.poll_remote_soon();
+    }
+
+    /// A resume Spotify accepted but Soloist could not start leaves it
+    /// stopped: unless Spotify reports it playing by now, the song carries
+    /// on alone.
+    fn check_soloist_resume(&mut self) {
+        let Some((_, _, Some(at))) = &self.soloist_resume_track else {
+            return;
+        };
+        let at = *at;
+        if at.elapsed() < SOLOIST_RESUME_CHECK {
+            return;
+        }
+        let Some((uri, position_ms, _)) = self.soloist_resume_track.take() else {
+            return;
+        };
+        let Some(id) = self.soloist_device_id.clone() else {
+            return;
+        };
+        let playing_here = self.remote.as_ref().is_some_and(|remote| {
+            remote.received_at > at
+                && remote.state.is_playing
+                && remote.state.device.as_ref().and_then(|d| d.id.as_deref()) == Some(id.as_str())
+        });
+        if !playing_here {
+            log::info!("Soloist did not start what it was handed; resuming the song alone");
+            self.play_song_on_soloist(id, uri, position_ms);
+        }
     }
 
     fn transfer_remote(&mut self, device_id: String, play: bool) {
@@ -25849,6 +25933,80 @@ mod tests {
             assert_eq!(app.remote.is_some(), id == "speaker");
             assert_eq!(app.selected_device.is_some(), id == "speaker");
             assert_eq!(app.remote_poll_seq, seq + u64::from(id == "soloist"));
+        }
+    }
+
+    /// Spotify can refuse to hand a context to a restarted Soloist (it can't
+    /// open `spotify:webapi:` lists), and then the song itself carries on
+    /// there, from where it was. Another device's refusal is only reported.
+    #[test]
+    fn a_refused_resume_on_soloist_plays_the_song_from_where_it_was() {
+        let mut app = headless_app();
+        app.soloist_device_id = Some("own".into());
+        app.soloist_resume_track = Some(("spotify:track:abc".into(), 61_000, None));
+        app.backend.take_remote_play_requests();
+        app.handle_api(ApiResponse::Transferred {
+            device_id: "own".into(),
+            result: Err(crate::api::ApiError::RateLimited),
+        });
+        let plays = app.backend.take_remote_play_requests();
+        let [request] = plays.as_slice() else {
+            panic!("{plays:?}")
+        };
+        let play = sent_play(request);
+        assert_eq!(play.uris, ["spotify:track:abc"]);
+        assert_eq!(play.position_ms, 61_000);
+        assert!(play.context_uri.is_none());
+        assert!(app.soloist_resume_track.is_none());
+
+        app.soloist_resume_track = Some(("spotify:track:abc".into(), 0, None));
+        app.handle_api(ApiResponse::Transferred {
+            device_id: "phone".into(),
+            result: Err(crate::api::ApiError::RateLimited),
+        });
+        assert!(app.backend.take_remote_play_requests().is_empty());
+        app.backend.shutdown();
+    }
+
+    /// Spotify can also accept the transfer and leave a restarted Soloist
+    /// stopped. Unless it reports Soloist playing soon after, the song
+    /// carries on alone; when it does, nothing more is sent.
+    #[test]
+    fn an_accepted_resume_that_never_starts_plays_the_song_alone() {
+        for started in [false, true] {
+            let mut app = headless_app();
+            app.soloist_device_id = Some("own".into());
+            app.soloist_resume_track = Some(("spotify:track:abc".into(), 61_000, None));
+            app.handle_api(ApiResponse::Transferred {
+                device_id: "own".into(),
+                result: Ok(()),
+            });
+            app.backend.take_remote_play_requests();
+            app.check_soloist_resume();
+            assert!(
+                app.backend.take_remote_play_requests().is_empty(),
+                "too soon"
+            );
+            let accepted = Instant::now() - SOLOIST_RESUME_CHECK;
+            if let Some(track) = &mut app.soloist_resume_track {
+                track.2 = Some(accepted);
+            }
+            app.remote = Some(RemoteSnapshot {
+                state: PlaybackState {
+                    device: Some(Device {
+                        id: Some("own".into()),
+                        ..Default::default()
+                    }),
+                    is_playing: started,
+                    ..Default::default()
+                },
+                received_at: Instant::now(),
+            });
+            app.check_soloist_resume();
+            let plays = app.backend.take_remote_play_requests();
+            assert_eq!(plays.len(), usize::from(!started), "{plays:?}");
+            assert!(app.soloist_resume_track.is_none());
+            app.backend.shutdown();
         }
     }
 
