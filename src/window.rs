@@ -28,7 +28,7 @@ pub fn no_window_dialog(
     use crate::i18n::gettext;
     let english = fastframe_graphics::Dialog::english(trouble);
     fastframe_graphics::Dialog {
-        title: gettext(locale, "Spotifast cannot open its window").into_owned(),
+        title: gettext(locale, "Spotifast FX cannot open its window").into_owned(),
         body: no_window_body(locale, trouble.cause, trouble.help_url)
             .unwrap_or_else(|| english.body.clone()),
         open_label: gettext(locale, "Open page").into_owned(),
@@ -255,7 +255,7 @@ mod tests {
                 Some(DOWNLOAD_PAGE),
             ),
         );
-        assert_eq!(x64.title, "Spotifast cannot open its window");
+        assert_eq!(x64.title, "Spotifast FX cannot open its window");
         assert_eq!(x64.link.as_deref(), Some(DOWNLOAD_PAGE));
         assert!(x64.body.contains("OpenGL 2.0"));
         assert!(x64.body.contains("virtual machine"));

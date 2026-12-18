@@ -353,7 +353,7 @@ async fn run(args: Config, client: Client, mut stopped: watch::Receiver<bool>) -
             "{:x}",
             Sha256::digest(format!("{instance}:{}", data.to_string_lossy()).as_bytes())
         );
-        let name = format!("Spotifast Soloist ({})", &suffix[..8]);
+        let name = format!("Spotifast FX Soloist ({})", &suffix[..8]);
         // A build that kept crashing here is never started again. The
         // previous build stands in if the newer ones are bad.
         let trial = install::trial(&root).await;

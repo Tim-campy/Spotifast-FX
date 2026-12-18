@@ -190,7 +190,7 @@ fn reply(line: &str) -> std::io::Result<Reply> {
     } else {
         Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "the running Spotifast answered something unexpected",
+            "the running Spotifast FX answered something unexpected",
         ))
     }
 }
@@ -240,7 +240,7 @@ fn claim(
         }
         fastframe_instance::Claim::Unanswered | _ => {
             log::warn!(
-                "Spotifast is already running but did not answer; not starting a second copy"
+                "Spotifast FX is already running but did not answer; not starting a second copy"
             );
             Outcome::Surfaced
         }

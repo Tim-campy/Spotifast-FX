@@ -77,7 +77,7 @@
 
     <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
       <Component>
-        <File Id="SpotifastExe" Source="$(Executable)" Name="spotifast.exe" KeyPath="yes" />
+        <File Id="SpotifastExe" Source="$(Executable)" Name="Spotifast FX.exe" KeyPath="yes" />
       </Component>
       <Component><File Source="$(Root)\README.md" /></Component>
       <Component><File Source="$(Root)\LICENSE" /></Component>
