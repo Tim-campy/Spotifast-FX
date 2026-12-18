@@ -906,7 +906,9 @@ Once its private tap mutes direct output, the loopback API sets source volume
 to 100% and confirms that level from playback state or a volume event.
 Subsequent volume-change events from Spotify update Spotifast's output fader,
 then restore the source to 100%. Reset echoes and state snapshots never
-replace the output fader. Windows capture only observes the direct output,
+replace the output fader. Windows follows the same policy once Spotifast FX's FX
+route plays Soloist through FxSound's virtual speaker (see Soloist's Native
+audio). Without that route, Windows capture only observes the direct output,
 so this volume policy is not applied there; the visualizer copy is divided by
 Soloist's own volume gain instead.
 

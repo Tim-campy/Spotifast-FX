@@ -314,15 +314,36 @@ permission leaves ordinary playback available. Once routed, an output-device,
 sample-rate or speaker-configuration change stops the player, and Spotifast
 restarts it.
 
-On Windows, WASAPI captures only the owned Soloist process and its children
-for the spectrum, oscilloscope and MilkDrop. It does not change the audio
-output, so Soloist EQ remains unavailable. Capture failure leaves playback
-running. No virtual driver is installed on either platform and no captured
-audio is saved. The Mac playback path keeps the tap's sample rate; only the
-visualization copy is resampled.
+On Windows, WASAPI captures only the owned Soloist process and its children.
+Spotifast FX, this unofficial fork, adds the **FX route**: its installer puts
+in FxSound's `fxvad` virtual audio driver, whose "FxSound Audio Enhancer"
+speakers play nothing. Windows' per-app output preference (the one in the
+volume mixer's settings) sends only Spotifast FX's own copy of Soloist there;
+the process capture then passes it through the EQ, limiter and visualizers,
+and Spotifast FX plays the result on the default output device. The default
+device and every other app are left alone, and a default that is fxvad itself
+is skipped so the route never loops.
 
-On Mac, once capture is ready and Soloist's direct output is muted, Spotifast
-sets Soloist's source volume to 100%. Spotifast's slider controls the redirected
+Windows keeps that preference per executable path, and Soloist opens its
+stream once and never reopens it, so the preference reaches only a Soloist
+started after it is set. The first song after a new Soloist build therefore
+restarts the player once, a few seconds of silence; the preference is kept
+between runs, and later starts play through the route at once. The route
+follows the default output when it changes or its device goes (headphones off,
+sleep, a sample-rate change), without restarting Soloist. If there is no
+output for five seconds, or Soloist turns up playing elsewhere (the driver
+removed, say), the route is given up for the rest of the run: the preference
+is cleared and Soloist restarts on its ordinary output. A capture lost while
+the route plays restarts Soloist with the route kept once, then without it.
+Without the driver, capture only observes Soloist for the visualizers, as in
+Spotifast. No captured audio is saved. The Mac and Windows playback paths
+keep the capture's sample rate; only the visualization copy is resampled.
+The queue between capture and output holds about 40 ms; past 100 ms it drops
+audio to absorb clock drift, and its delay is reported so lyrics stay in step.
+
+On Mac, and on Windows once the FX route plays, once capture is ready and
+Soloist's direct output is muted, Spotifast sets Soloist's source volume to
+100%. Spotifast's slider controls the redirected
 output after EQ and the visualizers. **Zero in Spotifast keeps the visualizers
 moving.** Its output level is remembered in the session file and defaults to
 100%, so a low source level no longer limits the slider's maximum.
@@ -337,17 +358,17 @@ repeated events from that reset never turn the output up or unmute it.
 
 Before capture is ready, including briefly after reconnecting, Soloist keeps
 its ordinary output and source volume. Spotifast raises the source only after
-its private Mac route has taken over the audible output. If Soloist does not
+its private route has taken over the audible output. If Soloist does not
 confirm the full source level within five seconds, the player stops, and
 Spotifast restarts it.
 
 Spotify's player starts at a level of its own every launch, so Spotifast keeps
 the level you left it at and gives it back once the player is signed in. This
-is saved in the session file. On Mac, Spotifast's slider keeps that level and
+is saved in the session file. On Mac and on Windows, Spotifast's slider keeps that level and
 the output level together, so the handover to capture plays what the slider
 shows whichever side of it the slider moved.
 
-Windows capture comes after Soloist's volume, so Spotifast undoes Soloist's
+Without the FX route, Windows capture comes after Soloist's volume, so Spotifast undoes Soloist's
 volume curve for the visualizers: they keep their level as the volume falls.
 A muted source sends no signal, so **zero still stops the visualizers**.
 Lowering Soloist in the Windows volume mixer also shrinks them, because

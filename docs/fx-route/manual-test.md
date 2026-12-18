@@ -70,3 +70,39 @@ With the route playing:
    within a few seconds Soloist restarts on the normal output without EQ.
    Re-enable it, check the default output did not change, reopen Spotifast:
    the route comes back after one restart.
+
+## Phase 8: installer
+
+Build it (README, "Build from source"), then on a Windows 11 PC:
+
+1. Clean machine (no Spotifast FX, no fxvad): run the MSI with a log,
+   `msiexec /i Spotifast-FX-<version>-x64.msi /l*v install.log`. One
+   administrator prompt. In the log: "fxvad device absent", "default output
+   before: {…}", "fxdevcon64 install exited 0; device present", and, if
+   Windows moved the default, "default output put back to {…} (0x00000000)".
+   Afterwards: the default output is the one from before; "FxSound Audio
+   Enhancer" speakers exist; `HKLM\SOFTWARE\Spotifast FX\Driver`
+   `InstalledByThisPackage = 1`; `Program Files\Spotifast FX\Spotifast FX.exe`.
+2. Start Spotifast FX from the Start menu, sign in, play in Soloist: one
+   Soloist restart, then the EQ is heard (phases 3 to 5).
+3. Run the same MSI again: it updates in place; the driver stays.
+4. Uninstall (Settings > Apps, or `msiexec /x … /l*v uninstall.log`): in the
+   log, "pnputil /delete-driver oemNN.inf /uninstall exited 0; device gone"
+   and "fxvad device node removed"; the folder and registry key are gone,
+   and the default output is unchanged.
+5. With FxSound installed first: installing finds the driver ("present") and
+   never installs or owns it; uninstalling Spotifast FX keeps it, and FxSound
+   still works. (Not run yet.)
+6. With FxSound's app open at the same time (H4): Soloist may be heard twice.
+   (Not run yet.)
+7. With Spotifast installed from its own MSI: both run, each with its own
+   settings and sign-in. (Not run yet.)
+8. A standard user entering an administrator's password: the program lands
+   in Program Files and the default output kept is that user's. (Not run yet.)
+
+## Identity
+
+The window title (playing, paused, nothing playing), the sign-in screen,
+Task Manager, the tray, Windows' media controls, the volume mixer and About
+say Spotifast FX; About's fork line is in the interface language; Spotify's
+device list shows "Spotifast FX Soloist (…)".
