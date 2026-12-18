@@ -1,0 +1,154 @@
+# FX route experiments
+
+Results of the hypotheses in `CLAUDE.md`, including failures. Each entry
+names the date, the machine, what was run, and the evidence.
+
+Machine: Windows 11 Pro 10.0.26300, x86_64.
+
+## H1. Route only `soloist.exe` to the fxvad endpoint
+
+### H1(a) Soloist's own device option: REFUTED (2026-12-18)
+
+Soloist 1.3.10.71 (build 1794592912, 20261113, g19412df6ea, windows/x86_64),
+from the official Spotifast's download cache.
+
+`soloist.exe --help` lists one device option:
+
+```
+-d, --pipewire-device <device>  If using PipeWire, route audio to this device (node name/ID)
+```
+
+It only applies to PipeWire. `soloist.exe ctl --help` has no device command
+either. There is no way to pick a WASAPI endpoint from the command line.
+
+Next: H1(b), per-application routing through `IAudioPolicyConfig`. Needs the
+fxvad driver installed (H3) first.
+
+### H1(b) `IAudioPolicyConfig`: CONFIRMED for a test child, PENDING for Soloist (2026-12-18)
+
+Tool: `examples/fx-route/route.cpp` (`build.cmd route`). A child process
+plays a 440 Hz tone at 0.05 (RMS 0.0354) on the default render endpoint,
+opened like Soloist does (`MMDeviceEnumerator::GetDefaultAudioEndpoint` +
+`IAudioClient3`, strings found in `soloist.exe`). The parent calls
+`IAudioPolicyConfigFactory::SetPersistedDefaultAudioEndpoint` (IID
+`ab3d4648-e242-459f-b02f-541c70306324`, `RoGetActivationFactory` of
+`Windows.Media.Internal.AudioPolicyConfig`) for the child's pid, roles
+console and multimedia, device
+`\\?\SWD#MMDEVAPI#<endpoint id>#{e6327cad-dcec-4949-ae8a-991e976a79d2}`.
+Default endpoint stayed on the JBL headphones throughout.
+
+| Case | Set result | Child's stream | Process loopback RMS | fxvad loopback RMS |
+| --- | --- | --- | --- | --- |
+| T1: route before the child has any audio session | `0x80070057` E_INVALIDARG | JBL | 0.0351 | 0.0000 |
+| T2: route after the stream is already playing | S_OK, Get returns fxvad | stays on JBL (session ACTIVE there) | 0.0351 | 0.0000 |
+| T3: child opens a silent primer client (session exists), route, then opens the real stream | S_OK | **fxvad** (`GetDefaultAudioEndpoint` returns fxvad; JBL session inactive) | 0.0351 | **0.0354** |
+
+Conclusions:
+- The call needs the process to already own an audio session.
+- It does not move a stream that is already open; it changes what
+  `GetDefaultAudioEndpoint` returns inside that process for streams opened
+  afterwards.
+- Clearing (null HSTRING) works: a fresh `route.exe` process gets the JBL
+  default again.
+- The vtable layout above is right on build 26300 (Get returns what Set wrote).
+
+Open for real Soloist: when it creates its session, and whether it reopens
+its stream (pause, next track, device notification) so the route applies.
+Tool modes for that: `route set|clear <pid> <endpoint>`, `route watch <pid> <endpoint>`.
+
+#### Real Soloist (2026-12-18)
+
+Soloist 1.3.10.71 under the official Spotifast, playing. Playback driven
+with `soloist.exe ctl -D <account dir> pause|play|next`.
+
+| Step | Soloist session | Process loopback RMS | fxvad loopback RMS |
+| --- | --- | --- | --- |
+| Playing, before routing | JBL, ACTIVE | 0.0116 | 0.0000 |
+| `route set <pid> fxvad` (S_OK), +3 s | JBL, ACTIVE | 0.0136 | 0.0000 |
+| `pause` | JBL, inactive | 0.0000 | 0.0000 |
+| `play` | JBL, ACTIVE | 0.0164 | 0.0000 |
+| `next` | JBL, ACTIVE | 0.0089 | 0.0000 |
+| Soloist killed; Spotifast starts a new one (same exe path); `play` | **fxvad, ACTIVE** | 0.0054 | **0.0054** |
+| Route cleared, Soloist killed; new one auto-resumes; `set` polled every 0.5 s | set accepted only after 3 s, stream already on JBL | 0.0070 | 0.0000 |
+
+Conclusions:
+- Soloist keeps one stream open across pause, resume and track changes,
+  and does not reopen it when its per-app default changes.
+- The route is persisted **per executable path**: a new `soloist.exe`
+  process from the same path opens straight on fxvad, with no session first.
+- A new Soloist opens its stream before the route can be set for its pid, so
+  routing a fresh process takes one player restart, unless the route is
+  already persisted from an earlier run.
+- H2 holds for real Soloist: process loopback equals the fxvad loopback.
+- State left: route cleared; Soloist playing on JBL; default endpoint JBL.
+
+Not measured: player restart time (UNKNOWN); what a new Soloist does when
+its persisted endpoint is missing (driver removed) (UNKNOWN); whether
+Soloist reopens on a system default-device change (not run, it would change
+the system default).
+
+### H1(c) fxvad as system default: NOT RUN (needs explicit approval)
+
+## H2. Process loopback still captures Soloist on a non-default endpoint
+
+CONFIRMED for the test child (2026-12-18): in T3 the child played only on
+fxvad (not the default) and process loopback of its pid read RMS 0.0351
+against 0.0354 on the endpoint. Pending a repeat with real Soloist.
+
+## H3. Driver installs and loads on current Windows 11
+
+CONFIRMED on this machine (2026-12-18), with memory integrity ON.
+
+Installed with the user's approval: elevated
+`fxdevcon64.exe install "<fxsound-app>\Installer\Drivers\Version14\win10\x64\fxvad.inf"`
+printed `Success`, exit 0. Result: driver package `oem80.inf` (provider
+FxSound, class MEDIA), device `ROOT\MEDIA\0000` "FxSound Audio Enhancer"
+status OK, service `FXVAD` Running from `system32\drivers\fxvad.sys`,
+render endpoint "Alto-falantes (FxSound Audio Enhancer)"
+`{0.0.0.00000000}.{d6697a30-b1b7-48fd-95a0-f3567ab3ddba}`.
+
+**Side effect: Windows made the new endpoint the default output at once**
+(console and multimedia), so the PC went silent. Restored to the JBL
+headphones with `examples/fx-route/setdefault.cpp` (IPolicyConfig
+`SetDefaultEndpoint`, all three roles). The installer must remember the
+default before installing and put it back (also relevant to H5).
+
+Undo: elevated `fxdevcon64 remove *DFX12`, then `pnputil /delete-driver oem80.inf`.
+
+Earlier read-only checks:
+
+Signatures (`Get-AuthenticodeSignature`, FxSound `576eb5d`,
+`Installer/Drivers/Version14/win10/x64/`):
+
+| File | Status | Signer |
+| --- | --- | --- |
+| `fxvadntamd64.cat` | Valid, timestamped | Microsoft Windows Hardware Compatibility Publisher |
+| `fxvad.sys` | Valid, timestamped | Microsoft Windows Hardware Compatibility Publisher |
+| `fxdevcon64.exe` | NotSigned | none |
+
+The certificate ran 2020-12-15 to 2021-12-02; the Microsoft timestamp keeps
+the signature valid. A Microsoft-signed (WHQL/attestation) driver is what
+Secure Boot requires. `fxvad.inf`: `DriverVer = 03/17/2021,14.1.0.0`,
+hardware id `*DFX12`.
+
+Machine state, read-only: no `DFX`/FxSound device present, no FxSound
+install. Memory integrity (HVCI) is ON
+(`HKLM\...\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity\Enabled = 1`).
+Secure Boot state: UNKNOWN (`Confirm-SecureBootUEFI` needs administrator).
+Whether fxvad loads under HVCI: UNKNOWN until installed.
+
+FxSound's installer runs `fxdevcon64 install "<dir>\fxvad.inf"` (and first
+`fxdevcon64 remove *DFX12` if `dfxsetup check` finds an old one), see
+`DfxInstall.cpp` lines 412-431.
+
+## H4. FxSound app open at the same time
+
+NOT RUN.
+
+## H5. Default device is already fxvad
+
+NOT RUN.
+
+## H6. Latency and drift
+
+NOT RUN.
