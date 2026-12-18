@@ -4690,7 +4690,11 @@ mod tests {
             ("Ctrl+0", "Interface zoom"),
             ("Rust", "About"),
             ("installs them the next time", "Update automatically"),
-        ] {
+        ]
+        .into_iter()
+        // Spotifast FX shows no update settings (`updates::SELF_UPDATE`).
+        .filter(|(_, row)| crate::updates::SELF_UPDATE || *row != "Update automatically")
+        {
             let query = if cfg!(target_os = "macos") && query == "Ctrl+0" {
                 "Cmd+0"
             } else {
@@ -9650,7 +9654,11 @@ mod tests {
                 "Start with your computer",
                 "Automatic update checks",
                 "Update automatically",
-            ] {
+            ]
+            .into_iter()
+            // Spotifast FX shows no update settings (`updates::SELF_UPDATE`).
+            .filter(|title| crate::updates::SELF_UPDATE || !title.contains("pdate"))
+            {
                 let text = settings_text(&ctx, &mut app, title);
                 assert!(
                     text.iter().filter(|label| *label == title).count() > 1,

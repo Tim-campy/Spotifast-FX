@@ -32,6 +32,11 @@ use std::sync::Mutex;
 /// The version this build is.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Spotifast FX, an unofficial fork, never updates itself: Spotifast's
+/// releases would replace it with the official app. New versions are
+/// installed by hand.
+pub const SELF_UPDATE: bool = false;
+
 /// Where the release files are.
 const DOWNLOADS: &str = "https://github.com/crmne/spotifast/releases/download";
 
@@ -61,6 +66,9 @@ pub const CONFIG: UpdateConfig = UpdateConfig {
 
 /// An updater on Spotifast's HTTP client, through the configured proxy.
 pub fn updater(proxy: &crate::settings::ProxyConfig) -> anyhow::Result<Updater> {
+    if !SELF_UPDATE {
+        anyhow::bail!("Spotifast FX does not update itself; install new versions by hand");
+    }
     cached_updater(&UPDATER, proxy, || {
         let builder = crate::http::blocking_builder(proxy).map_err(anyhow::Error::msg)?;
         Ok(Updater::new(CONFIG, ReqwestTransport::new(builder)?))
@@ -108,6 +116,9 @@ pub fn offer(release: &str, automatic: bool, newest_run: Option<&str>) -> Offer 
 /// helper took it and this process must quit now; it relaunches Spotifast
 /// with `arguments` once the new version is in place.
 pub fn install_kept(automatic: bool, newest_run: Option<&str>, arguments: Vec<String>) -> bool {
+    if !SELF_UPDATE {
+        return false;
+    }
     let updater = Updater::new(CONFIG, NoNetwork);
     let prepared = match updater.kept() {
         Ok(Some(prepared)) => prepared,
@@ -412,6 +423,14 @@ mod tests {
         ) -> anyhow::Result<fastframe_update::Response> {
             panic!("cache tests must never send a request")
         }
+    }
+
+    /// Spotifast's releases would replace the fork with the official app:
+    /// no check, download or install at start may run.
+    #[test]
+    fn the_fork_never_updates_itself() {
+        assert!(updater(&crate::settings::ProxyConfig::default()).is_err());
+        assert!(!install_kept(true, None, Vec::new()));
     }
 
     #[test]

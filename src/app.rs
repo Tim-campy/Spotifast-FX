@@ -4909,6 +4909,7 @@ impl App {
         // Not on a metered connection or without internet: the check waits
         // for a connection that will do, and checking by hand still works.
         if self.settings.check_for_updates
+            && crate::updates::SELF_UPDATE
             && !self.offline
             && !self.downloads_wait()
             && self
@@ -15677,6 +15678,7 @@ impl App {
         }
         // A check or a download on its way wakes the app when it answers.
         if self.settings.check_for_updates
+            && crate::updates::SELF_UPDATE
             && !self.offline
             && !self.downloads_wait()
             && !self.update_checking
@@ -27167,7 +27169,12 @@ mod tests {
         app.eviction_owed = false;
         app.settings.check_for_updates = true;
         app.last_update_check = None;
-        near(&app, OVERDUE_RETRY);
+        // Spotifast FX never checks (`updates::SELF_UPDATE`): no wake for it.
+        if crate::updates::SELF_UPDATE {
+            near(&app, OVERDUE_RETRY);
+        } else {
+            assert_eq!(app.next_pass(), None, "the fork never checks");
+        }
         app.update_checking = true;
         assert_eq!(app.next_pass(), None, "a check on its way wakes the app");
         app.update_checking = false;
@@ -29612,7 +29619,12 @@ mod tests {
                 app.background_frame(ui.ctx());
             });
             output.textures_delta.clear();
-            assert_eq!(app.last_update_check.is_some(), checked, "{why}");
+            // Spotifast FX never checks (`updates::SELF_UPDATE`).
+            assert_eq!(
+                app.last_update_check.is_some(),
+                checked && crate::updates::SELF_UPDATE,
+                "{why}"
+            );
         }
     }
 
