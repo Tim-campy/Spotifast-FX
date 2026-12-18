@@ -19,7 +19,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{auth::StoredToken, paths::AppDirs};
 
-const SERVICE: &str = "rocks.spotifast.Spotifast";
+// Spotifast FX keeps its own entries, so signing out of one app never
+// removes the other's sign-in or Soloist key.
+const SERVICE: &str = "rocks.spotifast.SpotifastFX";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
