@@ -151,7 +151,25 @@ NOT RUN.
 
 ## H6. Latency and drift
 
-NOT RUN.
+MEASURED (2026-12-18), one run. The native worker counts frames dropped
+when the render queue passes 100 ms and refills after it ran dry, logged
+at each pause and at the end.
+
+Debug build, fxvad to JBL Tour One M3 (Bluetooth), route started 15:12:13,
+paused 15:45:18:
+
+```
+FX route dropped 0 ms to absorb drift
+FX route ran dry 0 times
+FX route started 33 min ago
+```
+
+No drift correction was needed in 33 minutes and the queue never ran dry.
+The queue's actual level over time was not logged (UNKNOWN), so a slow
+drift that stays inside 0 to 100 ms over this window cannot be ruled out;
+runs longer than 33 minutes and other output devices: UNKNOWN.
+The user heard clicks only while moving the EQ and balance sliders; that is
+`eq::Processor` (see "EQ clicks" below), not the route.
 
 ## Phase 3 and 4 results (2026-12-18)
 
@@ -186,3 +204,19 @@ visualizers. Log of the run: route at the first play (14:59:54), no
 jump at handover, slider works, zero silences with visualizers moving,
 phone volume works, Equalizer section shows in Settings, level kept after
 reopening. No errors.
+
+## EQ clicks (2026-12-18)
+
+The user heard clicks while dragging EQ and balance sliders. Measured with
+a throwaway unit test (removed): largest step between consecutive samples
+of a sine through `eq::Processor`, steady versus right after a change.
+
+| Change | Steady | At the change |
+| --- | --- | --- |
+| Active band 6 to 7 dB, 100 Hz tone | 0.0067 | 0.0346 |
+| Active band 6 to 7 dB, 1 kHz tone | 0.0710 | 0.1171 |
+| Balance 0 to -0.8, 100 Hz tone | 0.0036 | 0.0443 |
+
+Cause: `rebuild()` replaces every biquad with zeroed state, and preamp and
+balance gains step at once. Shared with the built-in player. The user chose
+to fix it in `eq.rs` for both players.

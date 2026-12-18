@@ -8,5 +8,6 @@ using Control = uint32_t (*)(void *); // bit 0: stop; bit 1: playing; bit 2: FX 
 using Process = void (*)(void *, float *, size_t, uint32_t);
 using Event = void (*)(void *, uint32_t); // 1: routed, 2: reset, 3: failure
 // Windows FX route: 4: rendering, 5: rerouted (restart Soloist), 6: route
-// failed (restart Soloist on its ordinary output), 0x10000 | ms: output delay.
+// failed (restart Soloist on its ordinary output), 0x10000 | ms: output delay;
+// at the end, 0x20000 | ms dropped, 0x40000 | refills, 0x80000 | minutes played.
 extern "C" int spotifast_soloist_audio(uint32_t, void *, Control, Process, Event);

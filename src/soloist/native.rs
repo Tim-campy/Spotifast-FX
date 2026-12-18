@@ -219,6 +219,17 @@ mod adapter {
                     .state
                     .fail("the FX route failed; Soloist goes back to its ordinary output");
             }
+            // Drift figures for the session that just ended (H6).
+            #[cfg(target_os = "windows")]
+            stat if stat & 0x20000 != 0 => {
+                log::info!("FX route dropped {} ms to absorb drift", stat & 0xFFFF)
+            }
+            #[cfg(target_os = "windows")]
+            stat if stat & 0x40000 != 0 => {
+                log::info!("FX route ran dry {} times", stat & 0xFFFF)
+            }
+            #[cfg(target_os = "windows")]
+            stat if stat & 0x80000 != 0 => log::info!("FX route started {} min ago", stat & 0xFFFF),
             #[cfg(target_os = "windows")]
             delay if delay & 0x10000 != 0 => {
                 context

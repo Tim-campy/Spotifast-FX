@@ -55,6 +55,10 @@ constexpr uint32_t RENDERING = 4;    // Soloist is on fxvad and we play it
 constexpr uint32_t REROUTED = 5;     // route saved; a new Soloist will use it
 constexpr uint32_t ROUTE_FAILED = 6; // route cleared; Soloist must restart
 constexpr uint32_t DELAY = 0x10000;  // | milliseconds the render queue holds
+// Reported once when the worker ends, for drift measurements (H6).
+constexpr uint32_t DROPPED_MS = 0x20000; // | audio dropped to absorb drift
+constexpr uint32_t REFILLS = 0x40000;    // | times the queue ran dry
+constexpr uint32_t PLAYED_MIN = 0x80000; // | minutes the route played
 constexpr uint32_t ROUTE_ALLOWED = 4; // control() bit
 
 constexpr UINT32 RATE = 48000;
@@ -170,7 +174,19 @@ HRESULT persist_route(DWORD pid, const std::wstring &endpoint) {
     return result;
 }
 
+struct Stats {
+    UINT64 dropped = 0, refills = 0, since = 0;
+};
+// Totals since the route started playing, at each pause and at the end.
+void report(const Stats &stats, void *context, Event event) {
+    auto clamp = [](UINT64 value) { return static_cast<uint32_t>(std::min<UINT64>(value, 0xFFFF)); };
+    event(context, DROPPED_MS | clamp(stats.dropped * 1000 / RATE));
+    event(context, REFILLS | clamp(stats.refills));
+    event(context, PLAYED_MIN | clamp((GetTickCount64() - stats.since) / 60000));
+}
 struct Render {
+    Stats &stats;
+    explicit Render(Stats &stats) : stats(stats) {}
     ComPtr<IAudioClient> client;
     ComPtr<IAudioRenderClient> out;
     UINT32 size = 0;
@@ -197,6 +213,7 @@ struct Render {
         check(client->GetCurrentPadding(&queued));
         BYTE *data = nullptr;
         if (queued == 0) {
+            if (started) stats.refills++;
             // Started or ran dry: give the device a cushion of silence.
             check(out->GetBuffer(TARGET, &data));
             check(out->ReleaseBuffer(TARGET, AUDCLNT_BUFFERFLAGS_SILENT));
@@ -206,6 +223,7 @@ struct Render {
             UINT32 drop = std::min(frames, queued - TARGET);
             samples += static_cast<size_t>(drop) * 2;
             frames -= drop;
+            stats.dropped += drop;
         }
         frames = std::min(frames, size - queued);
         if (frames) {
@@ -223,9 +241,10 @@ extern "C" int spotifast_soloist_audio(uint32_t pid, void *context, Control cont
     if (FAILED(com)) return static_cast<int>(com);
     int result = 0;
     bool rendering = false;
+    Stats stats;
     try {
         Capture capture;
-        Render render;
+        Render render(stats);
         ComPtr<IMMDeviceEnumerator> devices;
         ComPtr<IMMDevice> virtual_device, output;
         check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)));
@@ -264,7 +283,7 @@ extern "C" int spotifast_soloist_audio(uint32_t pid, void *context, Control cont
                 if (wanted) check(capture.client->Start());
                 else {
                     check(capture.client->Stop());
-                    if (rendering) render.pause();
+                    if (rendering) { render.pause(); report(stats, context, event); }
                     // Reset can succeed yet leave process loopback silent after
                     // Start on Windows. Drain pending packets without resetting
                     // the WASAPI client; event 2 still clears the Rust DSP/tap.
@@ -311,7 +330,7 @@ extern "C" int spotifast_soloist_audio(uint32_t pid, void *context, Control cont
                         if (allowed && output) {
                             try { render.open(output.Get()); opened = true; } catch (HRESULT) {}
                         }
-                        if (opened) { rendering = true; event(context, RENDERING); }
+                        if (opened) { rendering = true; stats.since = GetTickCount64(); event(context, RENDERING); }
                         else { persist_route(pid, L""); event(context, ROUTE_FAILED); }
                     } else if (virtual_device && allowed && output
                                && SUCCEEDED(persist_route(pid, id_of(virtual_device.Get())))) {
@@ -338,6 +357,7 @@ extern "C" int spotifast_soloist_audio(uint32_t pid, void *context, Control cont
         persist_route(pid, L"");
         event(context, ROUTE_FAILED);
     }
+    if (rendering) report(stats, context, event);
     CoUninitialize();
     return result;
 }
