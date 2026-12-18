@@ -52,7 +52,12 @@ Falta um **destino silencioso** para o Soloist e uma **saída própria**.
 - **Instalação do driver**: `Installer/DfxInstall/DfxInstall/DfxInstall.cpp`
   roda `fxdevcon install "<caminho>\fxvad.inf"` e, para remover,
   `fxdevcon remove *DFX12`. O fonte do `fxdevcon` está em
-  `Installer/DfxInstall/fxdevcon/`.
+  `Installer/DfxInstall/fxdevcon/`. **Corrigido em 2026-12-18:** o ID de
+  hardware da versão 14 é `Root\FXVAD`; `fxdevcon64 remove root\fxvad` falha
+  no x64. O instalador do fork instala com
+  `fxdevcon64 install fxvad.inf root\fxvad` e remove com
+  `pnputil /delete-driver oemNN.inf /uninstall` mais `DiUninstallDevice` nos
+  nós que sobram (`packaging/windows/fx-driver.c`).
 - **`audiopassthru/`**: captura o loopback do endpoint virtual e toca no
   dispositivo real (`src/sndDevices/sndDevicesDoCapture.cpp`,
   `sndDevicesDoPlayback.cpp`), com troca de dispositivo e callbacks de volume.
@@ -70,6 +75,37 @@ Falta um **destino silencioso** para o Soloist e uma **saída própria**.
   e roda `msiexec /qn` sem elevação.
 
 Isso conflita com o driver, que exige administrador. Ver "Instalador".
+
+## Estado (2026-12-18)
+
+Fases 1 a 9 feitas; publicado o release `v0.18.0-fx.1` em
+https://github.com/Tim-campy/Spotifast-FX (fork público do upstream, GitHub
+Actions desligado; remoto `origin`, upstream em `upstream`). Evidências em
+`docs/fx-route/experiments.md`; visão geral em `docs/fx-route/README.md`.
+
+Decisões do usuário:
+- Rota por preferência de saída por aplicativo, mantida entre execuções
+  (opção A, ver Regras). O dispositivo padrão nunca muda.
+- Instalador MSI **por máquina** (`packaging/windows/spotifast-fx.wxs`), em
+  `Program Files\Spotifast FX`, com o driver, num só UAC.
+- Release **com MilkDrop**. Versão `0.18.0-fx.N` (MSI compara `0.18.0` e
+  aceita atualização de mesma versão).
+- Atualizador desligado (`updates::SELF_UPDATE = false`).
+- Nome "Spotifast FX" em tudo que o usuário vê, por `crate::i18n` (os
+  catálogos continuam os do upstream) e textos fixos; a linha de fork do
+  "Sobre" está traduzida em `i18n::fork_notice`.
+- Correções fora do áudio aceitas: EQ sem estalos em `eq.rs` (vale para o
+  player embutido) e retomada da música quando o Soloist recusa o contexto.
+- Licença AGPL-3.0-or-later do fork, MIT do Spotifast em `LICENSE-MIT`.
+
+Não testado ainda: FxSound oficial instalado ou aberto junto (H4),
+convivência com o MSI oficial do Spotifast, usuário comum com senha de
+administrador, mudança de taxa de amostragem.
+
+Build do release: ver o README ("Build from source"). Nesta máquina o
+gerador do CMake tem de ser Ninja (`CMAKE_GENERATOR=Ninja` num prompt
+vcvars64): o gerador multiconfiguração do Visual Studio misturou objetos do
+CRT de debug no libprojectM.
 
 ## Arquitetura alvo
 
