@@ -249,3 +249,15 @@ User tests on the debug build, route playing:
 
 Not run yet: sample-rate change, driver disabled while playing, FxSound
 app open (H4).
+
+### Resume after a Soloist restart (2026-12-18)
+
+After a restart, Spotifast resumed by transferring playback to the new
+Soloist; with a `spotify:webapi:` context Soloist rejects it, and Spotify
+either answered "Server error" or accepted and left Soloist stopped. Fix
+(user approved, outside the audio scope): the song itself is played on
+Soloist from its position when the transfer is refused, or when Soloist
+is not reported playing 4 s after an accepted one. User tests: ending
+`soloist.exe` resumes the song; driver disabled while playing: the route
+is given up at 18:01:48, Soloist restarts on the normal output and the song
+resumes at 18:01:56; default output unchanged after re-enabling.
