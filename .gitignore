@@ -13,3 +13,6 @@ docs/.bundle/
 /.cache/
 
 /dist/
+
+# build-fx-msi.py imports build-msi.py.
+__pycache__/
