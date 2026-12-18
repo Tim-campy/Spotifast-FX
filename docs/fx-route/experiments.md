@@ -220,3 +220,10 @@ of a sine through `eq::Processor`, steady versus right after a change.
 Cause: `rebuild()` replaces every biquad with zeroed state, and preamp and
 balance gains step at once. Shared with the built-in player. The user chose
 to fix it in `eq.rs` for both players.
+
+Fix (2026-12-18): every band keeps its place in the chain and a change
+retunes the filters in place, keeping their history; preamp and balance
+glide to a new setting over about 5 ms; unused filters follow the signal.
+Regression test `eq::tests::changes_while_playing_do_not_click`. Full
+library suite: 1903 passed. User listening report on the FX route: no
+clicks when dragging bands, preamp and balance.

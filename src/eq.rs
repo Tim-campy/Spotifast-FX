@@ -124,6 +124,24 @@ fn chain(bands_db: &[f32; 10]) -> Vec<Biquad> {
 }
 
 fn chain_at_rate(bands_db: &[f32; 10], sample_rate: f64) -> Vec<Biquad> {
+    solved_at_rate(bands_db, sample_rate)
+        .into_iter()
+        .map(|(_, filter)| filter)
+        .collect()
+}
+
+/// Every band in its place, a flat one passing its input unchanged, so a
+/// change of settings can keep each filter's state and not click.
+fn slots_at_rate(bands_db: &[f32; 10], sample_rate: f64) -> [Biquad; 10] {
+    let mut slots = [Biquad::identity(sample_rate); 10];
+    for (index, filter) in solved_at_rate(bands_db, sample_rate) {
+        slots[index] = filter;
+    }
+    slots
+}
+
+/// The filters worth running, each with its band.
+fn solved_at_rate(bands_db: &[f32; 10], sample_rate: f64) -> Vec<(usize, Biquad)> {
     let widths = band_widths();
     let target: [f64; 10] = bands_db.map(f64::from);
     if target.iter().all(|gain| gain.abs() <= f64::from(FLAT)) {
@@ -157,9 +175,6 @@ fn chain_at_rate(bands_db: &[f32; 10], sample_rate: f64) -> Vec<Biquad> {
         }
     }
     filters_for(&gains, &widths, sample_rate)
-        .into_iter()
-        .map(|(_, filter)| filter)
-        .collect()
 }
 
 /// The bands worth running, with the filter for each.
@@ -364,6 +379,35 @@ struct Biquad {
 }
 
 impl Biquad {
+    /// A filter that passes its input unchanged.
+    fn identity(sample_rate: f64) -> Self {
+        Self {
+            sample_rate,
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            x1: 0.0,
+            x2: 0.0,
+            y1: 0.0,
+            y2: 0.0,
+        }
+    }
+
+    fn is_identity(&self) -> bool {
+        self.b0 == 1.0 && self.b1 == 0.0 && self.b2 == 0.0 && self.a1 == 0.0 && self.a2 == 0.0
+    }
+
+    /// Takes `other`'s response and keeps this filter's history.
+    fn retune(&mut self, other: &Self) {
+        self.b0 = other.b0;
+        self.b1 = other.b1;
+        self.b2 = other.b2;
+        self.a1 = other.a1;
+        self.a2 = other.a2;
+    }
+
     /// A peaking filter after the Audio EQ Cookbook, `width` octaves wide
     /// between its half-gain points and normalised by `a0`. The width is
     /// taken the cookbook's digital way, with its `w0 / sin(w0)` term: near
@@ -413,14 +457,33 @@ impl Biquad {
     }
 }
 
-/// The filters on the player's thread, rebuilt when the settings change.
+/// The filters on the player's thread, retuned when the settings change.
 pub struct Processor {
     sample_rate: f64,
     shared: SharedEq,
     applied: EqSettings,
-    /// One chain per channel; a band at flat is left out of the chain.
-    chains: Vec<Vec<Biquad>>,
+    /// One chain per channel, every band in its place: a change retunes the
+    /// filters and keeps their history, which would otherwise click.
+    chains: Vec<[Biquad; 10]>,
+    /// Whether any band is off flat.
+    shaped: bool,
     gain: f64,
+    /// The preamp and balance gains as heard, gliding to the settings so a
+    /// slider moves the level without a step.
+    heard_gain: f64,
+    heard_sides: [f64; 2],
+    glide: f64,
+}
+
+/// About how long a gain takes to glide most of the way to a new setting.
+const GLIDE_SECONDS: f64 = 0.005;
+
+fn approach(heard: &mut f64, target: f64, glide: f64) {
+    *heard += (target - *heard) * glide;
+    // The last step left, 80 dB down, is inaudible.
+    if (*heard - target).abs() < 1e-4 {
+        *heard = target;
+    }
 }
 
 impl Processor {
@@ -430,12 +493,17 @@ impl Processor {
 
     /// Process native-rate audio without resampling it for the equalizer.
     pub fn at_rate(shared: SharedEq, sample_rate: u32) -> Self {
+        let sample_rate = f64::from(sample_rate.max(1));
         let mut processor = Self {
-            sample_rate: f64::from(sample_rate.max(1)),
+            sample_rate,
             shared,
             applied: EqSettings::default(),
-            chains: vec![Vec::new(); NUM_CHANNELS as usize],
+            chains: vec![[Biquad::identity(sample_rate); 10]; NUM_CHANNELS as usize],
+            shaped: false,
             gain: 1.0,
+            heard_gain: 1.0,
+            heard_sides: [1.0, 1.0],
+            glide: 1.0 - (-1.0 / (GLIDE_SECONDS * sample_rate)).exp(),
         };
         processor.rebuild();
         processor
@@ -444,8 +512,13 @@ impl Processor {
     fn rebuild(&mut self) {
         let settings = self.applied;
         self.gain = 10f64.powf(f64::from(settings.preamp_db) / 20.0);
-        self.chains =
-            vec![chain_at_rate(&settings.bands_db, self.sample_rate); NUM_CHANNELS as usize];
+        let slots = slots_at_rate(&settings.bands_db, self.sample_rate);
+        self.shaped = slots.iter().any(|filter| !filter.is_identity());
+        for chain in &mut self.chains {
+            for (filter, slot) in chain.iter_mut().zip(&slots) {
+                filter.retune(slot);
+            }
+        }
     }
 
     /// Discards the previous signal without changing the filter settings.
@@ -489,35 +562,61 @@ impl Processor {
 
     /// `process` with the settings as they stand. No lock, no allocation.
     pub fn apply(&mut self, samples: &mut [f64]) {
-        let shaping = self.applied.on && !(self.chains[0].is_empty() && self.gain == 1.0);
-        let gains = self.applied.channel_gains();
-        let placing = self.applied.mono || gains != [1.0, 1.0];
-        if !shaping && !placing {
+        let filtering = self.applied.on && self.shaped;
+        let preamp = if self.applied.on { self.gain } else { 1.0 };
+        let sides = self.applied.channel_gains();
+        let still = self.heard_gain == preamp && self.heard_sides == sides;
+        if !filtering && !self.applied.mono && still && preamp == 1.0 && sides == [1.0, 1.0] {
+            self.follow(samples);
             return;
         }
         let channels = self.chains.len();
         for frame in samples.chunks_exact_mut(channels) {
-            if shaping {
-                for (sample, chain) in frame.iter_mut().zip(self.chains.iter_mut()) {
-                    let mut y = *sample * self.gain;
+            approach(&mut self.heard_gain, preamp, self.glide);
+            for (heard, side) in self.heard_sides.iter_mut().zip(sides) {
+                approach(heard, side, self.glide);
+            }
+            for (sample, chain) in frame.iter_mut().zip(self.chains.iter_mut()) {
+                let mut y = *sample * self.heard_gain;
+                if filtering {
                     for filter in chain.iter_mut() {
                         y = filter.run(y);
                     }
-                    *sample = y;
                 }
+                *sample = y;
             }
             if self.applied.mono && frame.len() == 2 {
                 let middle = (frame[0] + frame[1]) / 2.0;
                 frame[0] = middle;
                 frame[1] = middle;
             }
-            for (sample, gain) in frame.iter_mut().zip(gains) {
+            for (sample, gain) in frame.iter_mut().zip(self.heard_sides) {
                 // No ceiling here. These are floats with room to spare, and
                 // the one ceiling in the chain sits at the end, past the
                 // volume: a boost that would clip at full volume is fine
                 // three notches down, and holding it back here would take
                 // that away for good. See `vis::Tapped`.
                 *sample *= gain;
+            }
+        }
+        if !filtering {
+            self.follow(samples);
+        }
+    }
+
+    /// Unused filters take the history of a signal they would have passed
+    /// unchanged, so a band raised later starts from where the music is.
+    fn follow(&mut self, samples: &[f64]) {
+        let channels = self.chains.len();
+        let frames = samples.len() / channels;
+        if frames < 2 {
+            return;
+        }
+        for (channel, chain) in self.chains.iter_mut().enumerate() {
+            let last = samples[(frames - 1) * channels + channel];
+            let before = samples[(frames - 2) * channels + channel];
+            for filter in chain.iter_mut() {
+                (filter.x1, filter.y1, filter.x2, filter.y2) = (last, last, before, before);
             }
         }
     }
@@ -576,13 +675,16 @@ mod tests {
         processor.process(&mut samples);
         assert_eq!(samples, original);
 
+        // A new preamp glides in over a few milliseconds, then holds.
         shared.lock().unwrap().preamp_db = 6.0;
+        processor.process(&mut original.clone());
         let mut samples = original.clone();
         processor.process(&mut samples);
         let ratio = rms(&samples) / rms(&original);
         assert!((20.0 * ratio.log10() - 6.0).abs() < 0.1);
 
         shared.lock().unwrap().preamp_db = -6.0;
+        processor.process(&mut original.clone());
         let mut samples = original.clone();
         processor.process(&mut samples);
         let ratio = rms(&samples) / rms(&original);
@@ -610,13 +712,17 @@ mod tests {
     fn balance_turns_one_side_down_and_mono_makes_the_sides_the_same() {
         let shared = shared();
         let mut processor = Processor::new(shared.clone());
+        // Balance glides in over a few milliseconds, then holds.
+        let settle = |processor: &mut Processor| processor.process(&mut [0.5, -0.25].repeat(4096));
         let mut samples = vec![0.5, -0.25, 0.5, -0.25];
         shared.lock().unwrap().balance = 0.5;
+        settle(&mut processor);
         processor.process(&mut samples);
         assert_eq!(samples, vec![0.25, -0.25, 0.25, -0.25]);
 
         shared.lock().unwrap().balance = 0.0;
         shared.lock().unwrap().mono = true;
+        settle(&mut processor);
         let mut samples = vec![0.5, -0.25];
         processor.process(&mut samples);
         assert_eq!(samples, vec![0.125, 0.125]);
@@ -716,6 +822,46 @@ mod tests {
                 preset.bands_db.iter().all(|band| band.abs() <= RANGE_DB),
                 "{} leaves the range",
                 preset.name
+            );
+        }
+    }
+
+    /// Moving a band, the preamp or the balance while music plays changes
+    /// the sound without a step bigger than the music's own, which is what a
+    /// listener hears as a click.
+    #[test]
+    fn changes_while_playing_do_not_click() {
+        fn largest_step(samples: &[f64]) -> f64 {
+            let left: Vec<f64> = samples.iter().step_by(2).copied().collect();
+            left.windows(2)
+                .map(|pair| (pair[1] - pair[0]).abs())
+                .fold(0.0, f64::max)
+        }
+        for change in ["band", "preamp", "balance"] {
+            let shared = shared();
+            {
+                let mut settings = shared.lock().unwrap();
+                settings.on = true;
+                settings.bands_db = [6.0; 10];
+            }
+            let mut processor = Processor::new(shared.clone());
+            let mut music = tone(100.0, 44_100);
+            let (before, after) = music.split_at_mut(44_100);
+            processor.process(before);
+            {
+                let mut settings = shared.lock().unwrap();
+                match change {
+                    "band" => settings.bands_db[1] = 7.0,
+                    "preamp" => settings.preamp_db = 6.0,
+                    _ => settings.balance = 0.8,
+                }
+            }
+            processor.process(after);
+            let steady = largest_step(&music[40_000..44_100]).max(largest_step(&music[80_000..]));
+            let at_change = largest_step(&music[44_096..44_900]);
+            assert!(
+                at_change <= steady * 1.05,
+                "{change}: {at_change} at the change, {steady} in the music"
             );
         }
     }

@@ -43,3 +43,8 @@ MONO makes both sides the same, STEREO undoes it.
    level, then Spotify's indicator returns to 100%.
 4. The Equalizer section shows in Spotifast's Settings while the route plays.
 5. Close and reopen: the level is the one left last.
+
+## EQ clicks (shared with the built-in player)
+
+While music plays, drag each EQ band, the preamp and the balance slowly and
+quickly: no clicks. Repeat once with the built-in player (Soloist off).
