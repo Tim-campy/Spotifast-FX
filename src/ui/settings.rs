@@ -1907,7 +1907,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         .collect();
                     let mut cards = vec![Card {
                         key: BUILT_IN,
-                        label: "Spotifast",
+                        label: "Spotifast FX",
                     }];
                     cards.extend(kept.iter().map(|index| Card {
                         key: &choices[*index].name,
@@ -2508,9 +2508,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let keyboard_shortcuts = gettext(locale, "Keyboard shortcuts");
     let release_notes = gettext(locale, "Release notes");
     let source_code = gettext(locale, "Source code");
-    // shortcut: English only, kept out of the translation catalogs so they
-    // stay Spotifast's; translate it if the fork grows strings of its own.
-    let fork = "Unofficial fork of Spotifast that plays Soloist through FxSound's audio driver. Not supported by Spotifast or FxSound.";
+    let fork = crate::i18n::fork_notice(locale);
     let about_rows = [
         RowText::new(
             format!("Spotifast FX {}", env!("CARGO_PKG_VERSION")),

@@ -2,7 +2,114 @@
 //! for every message a catalog has not translated yet. The interface follows
 //! the operating system's language unless Settings names another one.
 
-pub use fastframe_i18n::{gettext, ngettext, pgettext};
+use std::borrow::Cow;
+
+// Spotifast FX says its own name in every message. The catalogs stay
+// Spotifast's, so its changes come in without conflicts; the name changes
+// as a message is shown.
+
+/// Translates a phrase, naming the app Spotifast FX. Falls back to `source`.
+pub fn gettext<L: fastframe_i18n::Locale>(locale: L, source: &'static str) -> Cow<'static, str> {
+    fork_name(fastframe_i18n::gettext(locale, source))
+}
+
+/// Translates a phrase in a context, naming the app Spotifast FX.
+pub fn pgettext<L: fastframe_i18n::Locale>(
+    locale: L,
+    context: &'static str,
+    source: &'static str,
+) -> Cow<'static, str> {
+    fork_name(fastframe_i18n::pgettext(locale, context, source))
+}
+
+/// Translates a phrase with a count, naming the app Spotifast FX.
+pub fn ngettext<L: fastframe_i18n::Locale>(
+    locale: L,
+    singular: &'static str,
+    plural: &'static str,
+    count: u32,
+) -> Cow<'static, str> {
+    fork_name(fastframe_i18n::ngettext(locale, singular, plural, count))
+}
+
+/// "Spotifast" becomes "Spotifast FX", once, wherever it stands.
+pub fn fork_name(text: Cow<'static, str>) -> Cow<'static, str> {
+    const NAME: &str = "Spotifast";
+    if !text.contains(NAME) {
+        return text;
+    }
+    let mut named = String::with_capacity(text.len() + 8);
+    let mut rest = &*text;
+    while let Some(at) = rest.find(NAME) {
+        let (before, after) = rest.split_at(at + NAME.len());
+        named.push_str(before);
+        if !after.starts_with(" FX") {
+            named.push_str(" FX");
+        }
+        rest = after;
+    }
+    named.push_str(rest);
+    Cow::Owned(named)
+}
+
+/// About's line saying what the fork is. Here "Spotifast" is the original
+/// app, so it is never renamed; kept out of the catalogs, which stay
+/// Spotifast's.
+pub fn fork_notice(locale: Locale) -> &'static str {
+    match locale {
+        Locale::English => {
+            "Unofficial fork of Spotifast that plays Soloist through FxSound's audio driver. Not supported by Spotifast or FxSound."
+        }
+        Locale::German => {
+            "Inoffizieller Fork von Spotifast, der Soloist über den Audiotreiber von FxSound abspielt. Wird weder von Spotifast noch von FxSound unterstützt."
+        }
+        Locale::Spanish => {
+            "Fork no oficial de Spotifast que reproduce Soloist a través del controlador de audio de FxSound. Sin soporte de Spotifast ni de FxSound."
+        }
+        Locale::Dutch => {
+            "Onofficiële fork van Spotifast die Soloist afspeelt via het audiostuurprogramma van FxSound. Niet ondersteund door Spotifast of FxSound."
+        }
+        Locale::PortugueseBrazil => {
+            "Fork não oficial do Spotifast que toca o Soloist pelo driver de áudio do FxSound. Sem suporte do Spotifast ou do FxSound."
+        }
+        Locale::PortuguesePortugal => {
+            "Fork não oficial do Spotifast que reproduz o Soloist através do controlador de áudio do FxSound. Sem suporte do Spotifast nem do FxSound."
+        }
+        Locale::French => {
+            "Fork non officiel de Spotifast qui fait passer Soloist par le pilote audio de FxSound. Non pris en charge par Spotifast ni par FxSound."
+        }
+        Locale::Swedish => {
+            "Inofficiell fork av Spotifast som spelar Soloist genom FxSounds ljuddrivrutin. Stöds inte av Spotifast eller FxSound."
+        }
+        Locale::Polish => {
+            "Nieoficjalny fork Spotifast, który odtwarza Soloist przez sterownik audio FxSound. Bez wsparcia Spotifast ani FxSound."
+        }
+        Locale::Russian => {
+            "Неофициальный форк Spotifast, который воспроизводит Soloist через аудиодрайвер FxSound. Не поддерживается ни Spotifast, ни FxSound."
+        }
+        Locale::Italian => {
+            "Fork non ufficiale di Spotifast che riproduce Soloist tramite il driver audio di FxSound. Non supportato da Spotifast né da FxSound."
+        }
+        Locale::Japanese => {
+            "Soloist を FxSound のオーディオドライバー経由で再生する、Spotifast の非公式フォークです。Spotifast および FxSound のサポート対象外です。"
+        }
+        Locale::Korean => {
+            "Soloist를 FxSound 오디오 드라이버로 재생하는 Spotifast의 비공식 포크입니다. Spotifast와 FxSound는 지원하지 않습니다."
+        }
+        Locale::ChineseSimplified => {
+            "Spotifast 的非官方分支，通过 FxSound 的音频驱动播放 Soloist。不受 Spotifast 或 FxSound 支持。"
+        }
+        Locale::ChineseTraditional => {
+            "Spotifast 的非官方分支，透過 FxSound 的音訊驅動程式播放 Soloist。不受 Spotifast 或 FxSound 支援。"
+        }
+        Locale::Turkish => {
+            "Soloist'i FxSound ses sürücüsü üzerinden çalan, Spotifast'in resmi olmayan bir çatalı. Spotifast veya FxSound tarafından desteklenmez."
+        }
+        Locale::Ukrainian => {
+            "Неофіційний форк Spotifast, що відтворює Soloist через аудіодрайвер FxSound. Не підтримується ні Spotifast, ні FxSound."
+        }
+    }
+}
 
 include!(concat!(env!("OUT_DIR"), "/catalogs.rs"));
 
@@ -509,5 +616,28 @@ mod tests {
         ] {
             assert_eq!(locale.liked_song_count(count), expected);
         }
+    }
+
+    #[test]
+    fn messages_name_the_app_spotifast_fx_once() {
+        assert_eq!(
+            fork_name("Spotifast is up to date".into()),
+            "Spotifast FX is up to date"
+        );
+        assert_eq!(
+            fork_name("Spotifast FX is up to date".into()),
+            "Spotifast FX is up to date"
+        );
+        assert_eq!(
+            fork_name("Return to Spotifast.".into()),
+            "Return to Spotifast FX."
+        );
+        assert_eq!(
+            fork_name("Spotifast's, then Spotifast".into()),
+            "Spotifast FX's, then Spotifast FX"
+        );
+        assert_eq!(fork_name("spotifast.rocks".into()), "spotifast.rocks");
+        assert!(gettext(Locale::German, "Home") == "Start");
+        assert!(!fork_notice(Locale::PortugueseBrazil).contains("Spotifast FX"));
     }
 }
