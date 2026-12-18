@@ -2467,7 +2467,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         ),
     ];
-    if section_matches(&needle, &updates, &update_rows) {
+    // Spotifast FX never updates itself (`updates::SELF_UPDATE`).
+    if crate::updates::SELF_UPDATE && section_matches(&needle, &updates, &update_rows) {
         any_visible = true;
         section(ui, &palette, &updates, |ui| {
             filtered_row(ui, &palette, &needle, &updates, &update_rows[0], |ui| {
@@ -2507,10 +2508,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let keyboard_shortcuts = gettext(locale, "Keyboard shortcuts");
     let release_notes = gettext(locale, "Release notes");
     let source_code = gettext(locale, "Source code");
+    // shortcut: English only, kept out of the translation catalogs so they
+    // stay Spotifast's; translate it if the fork grows strings of its own.
+    let fork = "Unofficial fork of Spotifast that plays Soloist through FxSound's audio driver. Not supported by Spotifast or FxSound.";
     let about_rows = [
         RowText::new(
-            format!("Spotifast {}", env!("CARGO_PKG_VERSION")),
-            built_with.clone(),
+            format!("Spotifast FX {}", env!("CARGO_PKG_VERSION")),
+            format!("{built_with} {fork}"),
         ),
         RowText::new(
             format!("{check_for_updates} {checking} {release_notes}"),
@@ -2526,10 +2530,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.vertical(|ui| {
                     theme::text(
                         ui,
-                        format!("Spotifast {}", env!("CARGO_PKG_VERSION")),
+                        format!("Spotifast FX {}", env!("CARGO_PKG_VERSION")),
                         theme::semibold(15.0),
                         palette.text,
                     );
+                    theme::text(ui, fork, theme::regular(13.0), palette.secondary);
                     theme::text(
                         ui,
                         built_with.as_ref(),
@@ -2546,20 +2551,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 } else {
                     &check_for_updates
                 };
-                if theme::soft_button(ui, &palette, Some(Icon::Refresh), check_label, false)
-                    .clicked()
+                // Spotifast's checks and release notes are not the fork's.
+                if crate::updates::SELF_UPDATE
+                    && theme::soft_button(ui, &palette, Some(Icon::Refresh), check_label, false)
+                        .clicked()
                     && !app.update_checking
                 {
                     app.actions.push(Action::CheckForUpdates);
                 }
-                if theme::soft_button(
-                    ui,
-                    &palette,
-                    Some(Icon::ExternalLink),
-                    &release_notes,
-                    false,
-                )
-                .clicked()
+                if crate::updates::SELF_UPDATE
+                    && theme::soft_button(
+                        ui,
+                        &palette,
+                        Some(Icon::ExternalLink),
+                        &release_notes,
+                        false,
+                    )
+                    .clicked()
                 {
                     app.actions
                         .push(Action::OpenUrl(RELEASE_NOTES_URL.to_owned()));
