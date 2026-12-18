@@ -227,3 +227,25 @@ glide to a new setting over about 5 ms; unused filters follow the signal.
 Regression test `eq::tests::changes_while_playing_do_not_click`. Full
 library suite: 1903 passed. User listening report on the FX route: no
 clicks when dragging bands, preamp and balance.
+
+## Phase 6 results (2026-12-18)
+
+User tests on the debug build, route playing:
+
+- Output switched in Windows (headphones to speakers and back): music
+  follows quickly, no Soloist restart.
+- Bluetooth headphones turned off and on: works.
+- PC suspended and woken while playing: works.
+- `soloist.exe` ended in Task Manager: Spotifast restarted it 3 s later
+  (log "Soloist exited: exit code 1", "Soloist failed: Stopped") and the
+  route came back at the next play with no extra restart (17:17:33,
+  `route watch`: session ACTIVE on fxvad, RMS 0.0894 / 0.0904). The music
+  did not resume by itself: Spotifast's resume sent the old context
+  `spotify:webapi:…`, which Soloist rejects (its log: "failed to parse
+  playlist link", "playback_error"), so play did nothing until a song was
+  picked. Inherited Spotifast behaviour, unrelated to the route.
+- The four gaps from the device switches showed as "FX route ran dry 4
+  times" in that session.
+
+Not run yet: sample-rate change, driver disabled while playing, FxSound
+app open (H4).

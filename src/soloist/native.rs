@@ -148,11 +148,18 @@ mod adapter {
     /// the saved route did not reach the new player.
     #[cfg(target_os = "windows")]
     static FX_REROUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Set once the FX route's capture broke in this run: the first time,
+    /// Soloist restarts with the route kept; after that it goes back to its
+    /// ordinary output, so a capture that keeps failing never means silence.
+    #[cfg(target_os = "windows")]
+    static FX_CAPTURE_LOST: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
     extern "C" fn control(context: *mut c_void) -> u32 {
         // SAFETY: the native worker joins its callbacks before returning.
         let state = unsafe { &(*context.cast::<Context>()).state };
         #[cfg(target_os = "windows")]
-        let route = u32::from(!FX_ROUTE_OFF.load(Ordering::Relaxed)) << 2;
+        let route = u32::from(!FX_ROUTE_OFF.load(Ordering::Relaxed)) << 2
+            | u32::from(!FX_CAPTURE_LOST.load(Ordering::Relaxed)) << 3;
         #[cfg(not(target_os = "windows"))]
         let route = 0;
         u32::from(state.stop.load(Ordering::Acquire))
@@ -218,6 +225,15 @@ mod adapter {
                 context
                     .state
                     .fail("the FX route failed; Soloist goes back to its ordinary output");
+            }
+            #[cfg(target_os = "windows")]
+            7 => {
+                unsafe { &mut *context.audio.get() }.play(false);
+                context.state.rendering.store(false, Ordering::Release);
+                FX_CAPTURE_LOST.store(true, Ordering::Relaxed);
+                context
+                    .state
+                    .fail("the FX route lost its capture; restarting Soloist");
             }
             // Drift figures for the session that just ended (H6).
             #[cfg(target_os = "windows")]

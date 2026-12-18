@@ -18,6 +18,7 @@
 #include <wrl.h>
 #include <wrl/implements.h>
 #include <algorithm>
+#include <atomic>
 #include <string>
 #include <vector>
 using namespace Microsoft::WRL;
@@ -54,12 +55,14 @@ struct Capture {
 constexpr uint32_t RENDERING = 4;    // Soloist is on fxvad and we play it
 constexpr uint32_t REROUTED = 5;     // route saved; a new Soloist will use it
 constexpr uint32_t ROUTE_FAILED = 6; // route cleared; Soloist must restart
+constexpr uint32_t CAPTURE_LOST = 7; // route kept; Soloist must restart
 constexpr uint32_t DELAY = 0x10000;  // | milliseconds the render queue holds
 // Reported once when the worker ends, for drift measurements (H6).
 constexpr uint32_t DROPPED_MS = 0x20000; // | audio dropped to absorb drift
 constexpr uint32_t REFILLS = 0x40000;    // | times the queue ran dry
 constexpr uint32_t PLAYED_MIN = 0x80000; // | minutes the route played
 constexpr uint32_t ROUTE_ALLOWED = 4; // control() bit
+constexpr uint32_t KEEP_ROUTE = 8;    // control() bit: a capture loss may keep the route
 
 constexpr UINT32 RATE = 48000;
 // The render queue is kept between these, in frames: a refill after an
@@ -177,6 +180,31 @@ HRESULT persist_route(DWORD pid, const std::wstring &endpoint) {
 struct Stats {
     UINT64 dropped = 0, refills = 0, since = 0;
 };
+// Flags a change of the default output or of a device's state, from
+// Windows' notification thread; the worker looks at it between packets.
+struct DeviceWatch : RuntimeClass<RuntimeClassFlags<ClassicCom>, IMMNotificationClient> {
+    std::atomic<bool> changed{false};
+    STDMETHODIMP OnDefaultDeviceChanged(EDataFlow flow, ERole role, LPCWSTR) override {
+        if (flow == eRender && role == eMultimedia) changed = true;
+        return S_OK;
+    }
+    STDMETHODIMP OnDeviceStateChanged(LPCWSTR, DWORD) override { changed = true; return S_OK; }
+    STDMETHODIMP OnDeviceRemoved(LPCWSTR) override { changed = true; return S_OK; }
+    STDMETHODIMP OnDeviceAdded(LPCWSTR) override { return S_OK; }
+    STDMETHODIMP OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+};
+struct Watching {
+    ComPtr<IMMDeviceEnumerator> devices;
+    ComPtr<DeviceWatch> watch = Make<DeviceWatch>();
+    explicit Watching(IMMDeviceEnumerator *devices) : devices(devices) {
+        if (watch && FAILED(devices->RegisterEndpointNotificationCallback(watch.Get()))) watch.Reset();
+    }
+    ~Watching() { if (watch) devices->UnregisterEndpointNotificationCallback(watch.Get()); }
+    // A missed registration only means device changes are noticed when the
+    // output breaks, so it asks for a look every time.
+    bool changed() { return !watch || watch->changed.exchange(false); }
+};
+
 // Totals since the route started playing, at each pause and at the end.
 void report(const Stats &stats, void *context, Event event) {
     auto clamp = [](UINT64 value) { return static_cast<uint32_t>(std::min<UINT64>(value, 0xFFFF)); };
@@ -191,8 +219,11 @@ struct Render {
     ComPtr<IAudioRenderClient> out;
     UINT32 size = 0;
     bool started = false;
+    std::wstring device_id;
     ~Render() { if (client) client->Stop(); }
     void open(IMMDevice *device) {
+        close();
+        device_id = id_of(device);
         WAVEFORMATEX format = stereo_float();
         check(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client));
         check(client->Initialize(AUDCLNT_SHAREMODE_SHARED,
@@ -200,6 +231,22 @@ struct Render {
             2000000, 0, &format, nullptr));
         check(client->GetBufferSize(&size));
         check(client->GetService(IID_PPV_ARGS(&out)));
+    }
+    void close() {
+        if (client) client->Stop();
+        client.Reset();
+        out.Reset();
+        started = false;
+        device_id.clear();
+    }
+    // Plays on the current output if it is not the one in use, or the old
+    // one broke. Returns whether there is an output to play on.
+    bool follow(IMMDeviceEnumerator *devices, bool broken) {
+        ComPtr<IMMDevice> virtual_device, output;
+        find_devices(devices, virtual_device, output);
+        if (!output) { close(); return false; }
+        if (!broken && client && id_of(output.Get()) == device_id) return true;
+        try { open(output.Get()); return true; } catch (HRESULT) { close(); return false; }
     }
     void pause() {
         if (!started) return;
@@ -249,6 +296,7 @@ extern "C" int spotifast_soloist_audio(uint32_t pid, void *context, Control cont
         ComPtr<IMMDevice> virtual_device, output;
         check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)));
         find_devices(devices.Get(), virtual_device, output);
+        Watching watching(devices.Get());
         auto activation = Make<Activation>();
         if (!activation || !activation->done.value || !capture.ready.value) throw E_OUTOFMEMORY;
         AUDIOCLIENT_ACTIVATION_PARAMS parameters{};
@@ -275,6 +323,17 @@ extern "C" int spotifast_soloist_audio(uint32_t pid, void *context, Control cont
         check(capture.client->SetEventHandle(capture.ready.value));
         bool playing = false, routed = false, decided = false;
         uint32_t reported_delay = 0;
+        // Output health, and whether Soloist is still on fxvad: once a second.
+        bool output_ok = true, heard = false;
+        UINT64 next_look = 0, no_output_since = 0;
+        int off_virtual = 0;
+        // Gives up the route: Soloist goes back to its ordinary output.
+        auto lose_route = [&] {
+            render.close();
+            rendering = false;
+            persist_route(pid, L"");
+            event(context, ROUTE_FAILED);
+        };
         std::vector<float> samples;
         samples.reserve(4800);
         while (!(control(context) & 1)) {
@@ -339,23 +398,46 @@ extern "C" int spotifast_soloist_audio(uint32_t pid, void *context, Control cont
                 }
                 if (control(context) & 2) process(context, samples.data(), samples.size(), RATE);
                 if (rendering) {
-                    UINT32 queued = render.write(samples.data(), frames);
-                    uint32_t delay = queued * 1000 / RATE;
-                    if (delay > reported_delay + 5 || delay + 5 < reported_delay) {
-                        reported_delay = delay;
-                        event(context, DELAY | delay);
+                    heard |= std::any_of(samples.begin(), samples.end(), [](float x) { return x != 0.f; });
+                    const auto now = GetTickCount64();
+                    if (watching.changed() || (!output_ok && now >= next_look)) {
+                        output_ok = render.follow(devices.Get(), !output_ok);
+                        next_look = now + 500;
                     }
+                    if (output_ok) {
+                        try {
+                            UINT32 queued = render.write(samples.data(), frames);
+                            uint32_t delay = queued * 1000 / RATE;
+                            if (delay > reported_delay + 5 || delay + 5 < reported_delay) {
+                                reported_delay = delay;
+                                event(context, DELAY | delay);
+                            }
+                            no_output_since = 0;
+                        } catch (HRESULT) { output_ok = false; next_look = now; }
+                    }
+                    if (output_ok) no_output_since = 0;
+                    else if (!no_output_since) no_output_since = now;
+                    // Soloist playing elsewhere (fxvad gone, say) would be heard
+                    // twice, and five seconds with no output at all is silence.
+                    bool moved = false;
+                    if (now >= next_look + 500 && heard) {
+                        heard = false;
+                        next_look = now;
+                        off_virtual = plays_on(virtual_device.Get(), pid) ? 0 : off_virtual + 1;
+                        moved = off_virtual >= 2;
+                    }
+                    if (moved || (no_output_since && now - no_output_since >= 5000)) lose_route();
                 }
                 check(capture.packets->GetNextPacketSize(&next));
             }
         }
     } catch (HRESULT error) { result = static_cast<int>(error); }
       catch (...) { result = static_cast<int>(E_FAIL); }
-    // A route that played and then broke would leave Soloist silent on fxvad:
-    // send it back to the default output and have it restarted there.
-    if (rendering && result != 0) {
-        persist_route(pid, L"");
-        event(context, ROUTE_FAILED);
+    // A capture that broke while the route played leaves Soloist silent on
+    // fxvad: a new Soloist gets the route again once, then its ordinary output.
+    if (rendering && result != 0 && !(control(context) & 1)) {
+        if (control(context) & KEEP_ROUTE) event(context, CAPTURE_LOST);
+        else { persist_route(pid, L""); event(context, ROUTE_FAILED); }
     }
     if (rendering) report(stats, context, event);
     CoUninitialize();

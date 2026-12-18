@@ -48,3 +48,25 @@ MONO makes both sides the same, STEREO undoes it.
 
 While music plays, drag each EQ band, the preamp and the balance slowly and
 quickly: no clicks. Repeat once with the built-in player (Soloist off).
+
+## Phase 6: robustness
+
+With the route playing:
+
+1. Change the output in Windows (quick settings, sound output) from the
+   headphones to the speakers and back: the music follows within about a
+   second, Soloist does not restart, the EQ still applies.
+2. Turn the Bluetooth headphones off: the music moves to the next default
+   output. Turn them on and pick them again: it moves back.
+3. Change the output's sample rate in the Sound control panel (Advanced):
+   the music continues after a short gap.
+4. Sleep the PC while playing, wake it, press play: music returns, through
+   the EQ (with at most one Soloist restart).
+5. In Task Manager, end `soloist.exe`: Spotifast restarts it and the route
+   comes back by itself (log: "the FX route lost its capture" or a plain
+   restart, then "Soloist plays through the FX route").
+6. Driver gone (needs administrator, approval first): disable "FxSound Audio
+   Enhancer" in Device Manager while playing: the music must not play twice;
+   within a few seconds Soloist restarts on the normal output without EQ.
+   Re-enable it, check the default output did not change, reopen Spotifast:
+   the route comes back after one restart.
