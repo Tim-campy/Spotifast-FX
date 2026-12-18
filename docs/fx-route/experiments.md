@@ -176,3 +176,13 @@ Soloist from the fork's own folder
 Not measured yet: drift and dropped frames over 30 minutes (H6), CPU cost
 of the debug build (UNKNOWN), behaviour with the driver removed while the
 route is saved (UNKNOWN), H4, H5 in practice.
+
+## Phase 5 result (2026-12-18)
+
+Mac volume model on the FX route: Soloist's source raised to 100% once the
+route plays, Spotifast's slider is the output fader after the EQ and the
+visualizers. Log of the run: route at the first play (14:59:54), no
+"did not confirm its audio level", no failure. User listening report: no
+jump at handover, slider works, zero silences with visualizers moving,
+phone volume works, Equalizer section shows in Settings, level kept after
+reopening. No errors.

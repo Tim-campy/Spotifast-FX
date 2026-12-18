@@ -136,7 +136,12 @@ struct State {
     volume: AtomicU8,
     /// How far our queue puts the sound behind Soloist's clock.
     delay_ms: AtomicU32,
-    #[cfg(all(feature = "soloist-native-audio", target_os = "macos"))]
+    /// Windows' FX route is playing Soloist through our output.
+    rendering: AtomicBool,
+    #[cfg(all(
+        feature = "soloist-native-audio",
+        any(target_os = "macos", target_os = "windows")
+    ))]
     output_volume: OutputVolume,
     #[cfg(target_os = "linux")]
     route_volume: OutputVolume,
@@ -160,7 +165,11 @@ impl State {
             playing: AtomicBool::new(false),
             volume: AtomicU8::new(0),
             delay_ms: AtomicU32::new(0),
-            #[cfg(all(feature = "soloist-native-audio", target_os = "macos"))]
+            rendering: AtomicBool::new(false),
+            #[cfg(all(
+                feature = "soloist-native-audio",
+                any(target_os = "macos", target_os = "windows")
+            ))]
             output_volume: OutputVolume::default(),
             #[cfg(target_os = "linux")]
             route_volume: OutputVolume::default(),
@@ -338,11 +347,19 @@ impl Bridge {
     pub fn routed(&self) -> bool {
         self.state.routed.load(Ordering::Acquire)
     }
-    /// A confirmed Mac route can raise the source without exposing dry audio.
-    /// Windows observes only; Linux already locks source gain in PipeWire.
+    /// A confirmed Mac route, or Windows' FX route, can raise the source
+    /// without exposing dry audio. Windows without the FX route observes only;
+    /// Linux already locks source gain in PipeWire.
     pub fn owns_output_volume(&self) -> bool {
-        cfg!(all(target_os = "macos", feature = "soloist-native-audio"))
-            && self.routed()
+        ((cfg!(all(target_os = "macos", feature = "soloist-native-audio")) && self.routed())
+            || self.fx_route())
+            && !self.failed()
+    }
+    /// Whether Windows' FX route plays Soloist through our output, so the EQ
+    /// and the output fader are heard.
+    pub fn fx_route(&self) -> bool {
+        cfg!(all(target_os = "windows", feature = "soloist-native-audio"))
+            && self.state.rendering.load(Ordering::Acquire)
             && !self.failed()
     }
     pub fn failed(&self) -> bool {

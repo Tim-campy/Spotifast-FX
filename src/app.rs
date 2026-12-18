@@ -559,6 +559,8 @@ pub struct App {
     pub local_playback: LocalPlayback,
     pub soloist_status: crate::soloist::Status,
     pub soloist_audio: bool,
+    /// Windows' FX route plays our Soloist through the EQ and output fader.
+    pub soloist_fx_route: bool,
     pub soloist_streams: Vec<crate::soloist::quality::Stream>,
     pub soloist_prefs_changed: Option<Instant>,
     pub soloist_onboarding: crate::settings::SoloistOnboarding,
@@ -1390,6 +1392,7 @@ impl App {
             local_playback: LocalPlayback::Unavailable,
             soloist_status: crate::soloist::Status::Off,
             soloist_audio: false,
+            soloist_fx_route: false,
             soloist_streams: Vec::new(),
             soloist_prefs_changed: None,
             soloist_onboarding,
@@ -2135,12 +2138,21 @@ impl App {
         }
     }
 
-    /// Only the Mac rerenderer owns a fader after capture. Windows observes
-    /// Soloist's output; Linux already applies synchronized Connect volume.
+    /// Whether our Soloist is heard through processing here: its route on
+    /// Linux and Mac, and on Windows only the FX route, since capture alone
+    /// just observes it.
+    fn soloist_processing(&self) -> bool {
+        self.soloist_audio && (!cfg!(target_os = "windows") || self.soloist_fx_route)
+    }
+
+    /// Only the Mac rerenderer and Windows' FX route own a fader after
+    /// capture. Linux already applies synchronized Connect volume.
     fn has_soloist_output_volume(&self) -> bool {
-        cfg!(all(target_os = "macos", feature = "soloist-native-audio"))
-            && self.settings.soloist_enabled
-            && self.soloist_audio
+        cfg!(all(
+            any(target_os = "macos", target_os = "windows"),
+            feature = "soloist-native-audio"
+        )) && self.settings.soloist_enabled
+            && self.soloist_processing()
     }
 
     /// The level Linux's route plays our Soloist at. A change is heard from
@@ -2153,7 +2165,7 @@ impl App {
 
     /// The built-in sink or an audible processing route from our Soloist child.
     pub fn audio_processing_available(&self) -> bool {
-        !self.settings.soloist_enabled || (self.soloist_audio && !cfg!(target_os = "windows"))
+        !self.settings.soloist_enabled || self.soloist_processing()
     }
 
     /// Windows process capture can observe audio without processing its output.
@@ -3469,6 +3481,7 @@ impl App {
                         && self.targets_own_soloist()
                         && self.now_playing().is_some_and(|now| now.playing);
                     self.soloist_audio = false;
+                self.soloist_fx_route = false;
                     self.clear_soloist_target();
                     self.backend.send(Command::SoloistDevice(None));
                 }
@@ -3486,6 +3499,7 @@ impl App {
                 }
             }
             Update::Audio(available) => self.soloist_audio = available && self.settings.soloist_enabled && matches!(self.soloist_status, Status::Ready { .. }),
+            Update::FxRoute(playing) => self.soloist_fx_route = playing && self.settings.soloist_enabled && matches!(self.soloist_status, Status::Ready { .. }),
             Update::OutputVolume => self.session_dirty = true,
             Update::Changed { queue } => {
                 if self.soloist_device_id.is_some() {
@@ -3684,6 +3698,7 @@ impl App {
                 self.soloist_device_id = None;
                 self.soloist_status = crate::soloist::Status::Off;
                 self.soloist_audio = false;
+                self.soloist_fx_route = false;
                 self.soloist_update = None;
                 self.soloist_select = false;
                 self.soloist_settled = false;
@@ -11894,11 +11909,14 @@ impl App {
 
     fn set_volume(&mut self, percent: u8, settle: bool) {
         let percent = percent.min(100);
-        // On a Mac, Soloist's player is the audible level until capture takes
-        // over and the fader after it. Both keep the level chosen last, so the
-        // handover in either direction plays what the slider shows.
-        let mac_fader = cfg!(all(target_os = "macos", feature = "soloist-native-audio"))
-            && self.settings.soloist_enabled
+        // On a Mac, and on Windows with the FX route, Soloist's player is the
+        // audible level until capture takes over and the fader after it. Both
+        // keep the level chosen last, so the handover in either direction
+        // plays what the slider shows.
+        let mac_fader = cfg!(all(
+            any(target_os = "macos", target_os = "windows"),
+            feature = "soloist-native-audio"
+        )) && self.settings.soloist_enabled
             && self.targets_own_soloist();
         if self.has_soloist_output_volume() && self.targets_own_soloist() {
             self.backend.soloist_output_volume.set(percent);
@@ -14458,6 +14476,7 @@ impl App {
                 self.supersede_play_search();
                 self.settings.soloist_enabled = enabled;
                 self.soloist_audio = false;
+                self.soloist_fx_route = false;
                 // The old process's formats must not outlive it.
                 self.soloist_streams.clear();
                 self.mark_settings_dirty();
@@ -25109,6 +25128,39 @@ mod tests {
             app.audio_processing_available(),
             "built-in player remains available"
         );
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn windows_fx_route_brings_the_equalizer_and_the_output_fader() {
+        use crate::soloist::{Status, Update};
+        let mut app = test_app("soloist-fx-route");
+        app.backend.set_offline(true);
+        app.settings.soloist_enabled = true;
+        app.on_soloist(Update::Status(Status::Ready {
+            name: "owned".into(),
+            version: "test".into(),
+            expires: u64::MAX,
+        }));
+        app.on_soloist(Update::Audio(true));
+        app.on_soloist(Update::FxRoute(true));
+        assert!(app.audio_processing_available());
+        assert_eq!(
+            app.has_soloist_output_volume(),
+            cfg!(all(
+                any(target_os = "macos", target_os = "windows"),
+                feature = "soloist-native-audio"
+            ))
+        );
+        app.on_soloist(Update::FxRoute(false));
+        assert_eq!(
+            app.audio_processing_available(),
+            !cfg!(target_os = "windows"),
+            "capture alone only observes on Windows"
+        );
+        app.on_soloist(Update::FxRoute(true));
+        app.on_soloist(Update::Status(Status::Starting));
+        assert!(!app.soloist_fx_route, "a restarting player has no route");
         app.backend.shutdown();
     }
 

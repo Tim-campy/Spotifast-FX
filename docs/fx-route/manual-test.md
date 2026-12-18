@@ -26,6 +26,20 @@ Setup: fxvad installed, official Spotifast closed, the fork's
    running (`tasklist | findstr soloist`).
 6. The default output in Windows' sound settings is unchanged throughout.
 
-## Phase 4 and later
+## Phase 4: DSP
 
-To be written with each phase.
+With the route playing and the miniplayer open: EQ bands and preamp change
+the sound live; balance fully left silences the right side and the reverse;
+MONO makes both sides the same, STEREO undoes it.
+
+## Phase 5: volume
+
+1. Once the route plays, Soloist's own volume goes to 100% within a moment
+   (the Spotify app on the phone shows 100%), and the sound keeps the level
+   the slider shows, with no jump.
+2. The slider changes the level; at zero the music is silent and the
+   visualizers keep moving.
+3. A volume change from the phone moves Spotifast's slider and the heard
+   level, then Spotify's indicator returns to 100%.
+4. The Equalizer section shows in Spotifast's Settings while the route plays.
+5. Close and reopen: the level is the one left last.

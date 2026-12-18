@@ -55,6 +55,14 @@ impl Audio {
         self.resampler = crate::resample::Resampler::new(rate, 44_100, 2);
         self.tap.clear();
     }
+    /// Windows' FX route took over (or lost) the audible output: from here
+    /// the EQ shapes what is heard and the output fader sets its level, as on
+    /// Mac, with Soloist's source raised to unity.
+    #[cfg(any(test, target_os = "windows"))]
+    fn play(&mut self, on: bool) {
+        self.process_output = on;
+        self.fader = on;
+    }
     fn process(&mut self, samples: &mut [f32], rate: u32, volume: u8) {
         if !(8_000..=192_000).contains(&rate) || !samples.len().is_multiple_of(2) {
             samples.fill(0.0);
@@ -160,7 +168,11 @@ mod adapter {
             #[cfg(target_os = "macos")]
             let volume = context.state.output_volume.percent();
             #[cfg(not(target_os = "macos"))]
-            let volume = context.state.volume.load(Ordering::Relaxed);
+            let volume = if audio.fader {
+                context.state.output_volume.percent()
+            } else {
+                context.state.volume.load(Ordering::Relaxed)
+            };
             audio.process(samples, rate, volume)
         }))
         .is_err()
@@ -186,8 +198,8 @@ mod adapter {
             }
             #[cfg(target_os = "windows")]
             4 => {
-                // From here on we play Soloist, so the EQ shapes what is heard.
-                unsafe { &mut *context.audio.get() }.process_output = true;
+                unsafe { &mut *context.audio.get() }.play(true);
+                context.state.rendering.store(true, Ordering::Release);
                 log::info!("Soloist plays through the FX route");
             }
             #[cfg(target_os = "windows")]
@@ -200,7 +212,8 @@ mod adapter {
             }
             #[cfg(target_os = "windows")]
             6 => {
-                unsafe { &mut *context.audio.get() }.process_output = false;
+                unsafe { &mut *context.audio.get() }.play(false);
+                context.state.rendering.store(false, Ordering::Release);
                 FX_ROUTE_OFF.store(true, Ordering::Relaxed);
                 context
                     .state
@@ -220,14 +233,10 @@ mod adapter {
         config: crate::player::EngineConfig,
         output_volume: super::super::OutputVolume,
     ) -> Option<Bridge> {
-        let state = State::new();
-        #[cfg(target_os = "macos")]
         let state = State {
             output_volume,
-            ..state
+            ..State::new()
         };
-        #[cfg(not(target_os = "macos"))]
-        let _ = output_volume;
         let state = Arc::new(state);
         let worker = state.clone();
         std::thread::Builder::new().name("soloist-native-audio".into()).spawn(move || {
@@ -243,6 +252,7 @@ mod adapter {
             let status = unsafe { spotifast_soloist_audio(worker.child.load(Ordering::Acquire),
                 (&mut context as *mut Context).cast(), control, process, event) };
             worker.routed.store(false, Ordering::Release);
+            worker.rendering.store(false, Ordering::Release);
             // Errors before the Mac source is muted, and all Windows capture
             // errors, leave ordinary Soloist playback alone. The muted Mac
             // failure path sends event 3 and waits for child shutdown instead.
@@ -312,11 +322,12 @@ mod tests {
             }
         }
     }
-    /// Windows' FX route plays what it captured: the EQ, balance and mono
-    /// shape it, Soloist's volume is already in it, and the visualizers still
-    /// see the pre-volume signal.
+    /// Windows' FX route, like Mac: the EQ, balance and mono shape what is
+    /// heard, the output fader sets its level, and the visualizers keep the
+    /// pre-volume signal, even at zero. Losing the route goes back to
+    /// observing.
     #[test]
-    fn windows_route_shapes_the_output_without_applying_volume_twice() {
+    fn windows_route_plays_through_the_eq_and_the_output_fader() {
         let eq = crate::eq::shared();
         {
             let mut settings = eq.lock().unwrap();
@@ -325,14 +336,17 @@ mod tests {
         }
         let tap = crate::vis::AudioTap::new();
         let mut audio = Audio::new(eq.clone(), tap.clone(), false);
-        audio.process_output = true;
-        let boost = 10_f32.powf(6.0 / 20.0);
-        for volume in [100, 50] {
-            let heard = 0.05 * soloist_gain(volume) as f32;
-            let mut samples = vec![heard; 4800];
+        audio.play(true);
+        let boosted = 0.05 * 10_f32.powf(6.0 / 20.0);
+        for volume in [100, 50, 0] {
+            let mut samples = vec![0.05; 4800];
             audio.process(&mut samples, 48_000, volume);
-            assert!((samples[samples.len() - 1] - heard * boost).abs() < 0.0001);
-            assert!((tap.window(32, 0)[31] - 0.05 * boost).abs() < 0.0001);
+            let gain = (f32::from(volume) / 100.0).powi(3);
+            assert!((samples[samples.len() - 1] - boosted * gain).abs() < 0.0001);
+            assert!(
+                (tap.window(32, 0)[31] - boosted).abs() < 0.0001,
+                "{volume}%"
+            );
         }
         {
             let mut settings = eq.lock().unwrap();
@@ -343,6 +357,13 @@ mod tests {
         audio.process(&mut samples, 48_000, 100);
         let last = &samples[samples.len() - 2..];
         assert!(last[0] > 0.04 && last[1].abs() < 0.0001, "{last:?}");
+        audio.play(false);
+        let mut samples = vec![0.05; 4800];
+        audio.process(&mut samples, 48_000, 100);
+        assert!(
+            samples.iter().all(|v| *v == 0.05),
+            "observing never changes it"
+        );
     }
     #[test]
     fn soloist_volume_curve_matches_its_output() {
