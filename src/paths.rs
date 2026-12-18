@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 /// logs of its runs.
 const FOLDERS: fastframe_dirs::App = fastframe_dirs::App {
     not_copied: &["instance", "spotifast.log", "spotifast.1.log", "panic.log"],
-    ..fastframe_dirs::App::new("spotifast", "me", "paolino", "spotifast")
+    // Spotifast FX keeps its own per-user folders, so it never shares settings
+    // or Soloist's executable (whose audio route Windows keys by path) with
+    // the official Spotifast.
+    ..fastframe_dirs::App::new("spotifast", "me", "paolino", "spotifast-fx")
 };
 
 #[derive(Clone, Debug)]
@@ -463,11 +466,11 @@ mod tests {
         );
     }
 
-    /// Installed copies, and every copy on Linux and macOS, keep the folders
-    /// they always had.
+    /// Installed copies, and every copy on Linux and macOS, use the fork's
+    /// own folders, apart from the official Spotifast's.
     #[test]
-    fn the_per_user_folders_are_the_ones_spotifast_always_used() {
-        let Some(project) = directories::ProjectDirs::from("me", "paolino", "spotifast") else {
+    fn the_per_user_folders_are_the_forks_own() {
+        let Some(project) = directories::ProjectDirs::from("me", "paolino", "spotifast-fx") else {
             return;
         };
         let dirs = AppDirs::installed();
