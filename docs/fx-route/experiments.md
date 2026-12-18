@@ -152,3 +152,27 @@ NOT RUN.
 ## H6. Latency and drift
 
 NOT RUN.
+
+## Phase 3 and 4 results (2026-12-18)
+
+Fork debug build (`--no-default-features --features soloist-native-audio`),
+Soloist from the fork's own folder
+(`%LOCALAPPDATA%\paolino\spotifast-fx\data\soloist\builds\0b4c…\soloist.exe`).
+
+- First play with no saved route: log "restarting Soloist onto the FX route"
+  at 14:05:41, then "Soloist plays through the FX route" at 14:06:06, so the
+  one-time restart cost about 25 s until sound returned.
+- `route watch`: Soloist's session ACTIVE on fxvad only; process loopback
+  and fxvad loopback both RMS 0.0052. Default endpoint stayed on JBL.
+- Next app launch: route active at the first play (14:31:01) with no
+  restart: the saved per-app route carries over between runs (option A).
+- After closing the app, no `soloist.exe` was left running.
+- User listening report, phase 3: plays once, no echo, no audible defects;
+  pause, resume, next track and volume work.
+- User listening report, phase 4: EQ bands and preamp change the sound live,
+  balance silences the other side, MONO/STEREO work, volume works, no
+  audible defects.
+
+Not measured yet: drift and dropped frames over 30 minutes (H6), CPU cost
+of the debug build (UNKNOWN), behaviour with the driver removed while the
+route is saved (UNKNOWN), H4, H5 in practice.

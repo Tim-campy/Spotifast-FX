@@ -115,6 +115,8 @@ fn native_soloist_audio() {
         println!("cargo:rustc-link-lib=mmdevapi");
         println!("cargo:rustc-link-lib=ole32");
         println!("cargo:rustc-link-lib=uuid");
+        // RoGetActivationFactory, for the per-app output preference.
+        println!("cargo:rustc-link-lib=runtimeobject");
     }
     build.compile("spotifast_soloist_audio");
 }

@@ -1,15 +1,24 @@
 // WASAPI process loopback includes only our owned Soloist PID and descendants.
-// This is observation only: it never changes a session or endpoint volume.
+// With FxSound's fxvad virtual endpoint installed, Soloist is routed there by
+// a per-app preference (silent) and this worker plays the captured audio on
+// the real output device. Without it, capture is observation only. Nothing
+// here changes the default endpoint or a session or endpoint volume.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "audio.h"
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#include <audiopolicy.h>
 #include <audioclientactivationparams.h>
+#include <functiondiscoverykeys_devpkey.h>
+#include <roapi.h>
+#include <winstring.h>
+#include <inspectable.h>
 #include <wrl.h>
 #include <wrl/implements.h>
 #include <algorithm>
+#include <string>
 #include <vector>
 using namespace Microsoft::WRL;
 namespace {
@@ -40,13 +49,187 @@ struct Capture {
     Handle ready;
     ~Capture() { if (client) client->Stop(); }
 };
+
+// Event codes beyond audio.h's 1-3, Windows only.
+constexpr uint32_t RENDERING = 4;    // Soloist is on fxvad and we play it
+constexpr uint32_t REROUTED = 5;     // route saved; a new Soloist will use it
+constexpr uint32_t ROUTE_FAILED = 6; // route cleared; Soloist must restart
+constexpr uint32_t DELAY = 0x10000;  // | milliseconds the render queue holds
+constexpr uint32_t ROUTE_ALLOWED = 4; // control() bit
+
+constexpr UINT32 RATE = 48000;
+// The render queue is kept between these, in frames: a refill after an
+// underrun starts at TARGET, and frames past HIGH are dropped, which absorbs
+// the drift between fxvad's clock and the real device's.
+constexpr UINT32 TARGET = RATE * 40 / 1000;
+constexpr UINT32 HIGH = RATE * 100 / 1000;
+
+WAVEFORMATEX stereo_float() {
+    WAVEFORMATEX format{};
+    format.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+    format.nChannels = 2;
+    format.nSamplesPerSec = RATE;
+    format.wBitsPerSample = 32;
+    format.nBlockAlign = 8;
+    format.nAvgBytesPerSec = RATE * 8;
+    return format;
+}
+
+// FxSound names the adapter, not the endpoint, so a renamed or translated
+// endpoint is still found. "DFX" is the driver's earlier name.
+bool is_virtual(IMMDevice *device) {
+    ComPtr<IPropertyStore> store;
+    PROPVARIANT name;
+    PropVariantInit(&name);
+    bool found = SUCCEEDED(device->OpenPropertyStore(STGM_READ, &store))
+        && SUCCEEDED(store->GetValue(PKEY_DeviceInterface_FriendlyName, &name)) && name.vt == VT_LPWSTR
+        && (wcscmp(name.pwszVal, L"FxSound Audio Enhancer") == 0 || wcscmp(name.pwszVal, L"DFX Audio Enhancer") == 0);
+    PropVariantClear(&name);
+    return found;
+}
+
+std::wstring id_of(IMMDevice *device) {
+    LPWSTR id = nullptr;
+    if (FAILED(device->GetId(&id))) return L"";
+    std::wstring value = id;
+    CoTaskMemFree(id);
+    return value;
+}
+
+// The fxvad endpoint, and the device to play on: the default output, or the
+// first other one when the default is fxvad itself, which would loop.
+void find_devices(IMMDeviceEnumerator *devices, ComPtr<IMMDevice> &virtual_device, ComPtr<IMMDevice> &output) {
+    ComPtr<IMMDeviceCollection> all;
+    UINT count = 0;
+    if (FAILED(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &all)) || FAILED(all->GetCount(&count))) return;
+    ComPtr<IMMDevice> first_real;
+    for (UINT i = 0; i < count; i++) {
+        ComPtr<IMMDevice> device;
+        if (FAILED(all->Item(i, &device))) continue;
+        if (is_virtual(device.Get())) { if (!virtual_device) virtual_device = device; }
+        else if (!first_real) first_real = device;
+    }
+    ComPtr<IMMDevice> fallback;
+    if (SUCCEEDED(devices->GetDefaultAudioEndpoint(eRender, eMultimedia, &fallback)) && !is_virtual(fallback.Get()))
+        output = fallback;
+    else
+        output = first_real;
+}
+
+// Whether `pid` has an active audio session on `device`.
+bool plays_on(IMMDevice *device, DWORD pid) {
+    ComPtr<IAudioSessionManager2> manager;
+    ComPtr<IAudioSessionEnumerator> sessions;
+    int count = 0;
+    if (FAILED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, &manager))
+        || FAILED(manager->GetSessionEnumerator(&sessions)) || FAILED(sessions->GetCount(&count))) return false;
+    for (int i = 0; i < count; i++) {
+        ComPtr<IAudioSessionControl> session;
+        ComPtr<IAudioSessionControl2> owned;
+        DWORD owner = 0;
+        AudioSessionState state = AudioSessionStateInactive;
+        if (FAILED(sessions->GetSession(i, &session)) || FAILED(session.As(&owned))
+            || FAILED(owned->GetProcessId(&owner)) || owner != pid) continue;
+        if (SUCCEEDED(session->GetState(&state)) && state == AudioSessionStateActive) return true;
+    }
+    return false;
+}
+
+// Windows' per-app output preference, the one in Settings' volume mixer.
+// Undocumented: this is the Windows 10 21H2+ layout EarTrumpet and SoundSwitch
+// use, checked on build 26300 (docs/fx-route/experiments.md, H1(b)). Windows
+// keeps it per executable path, and it only reaches streams opened later.
+struct __declspec(uuid("ab3d4648-e242-459f-b02f-541c70306324")) IAudioPolicyConfigFactory : IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE unused01() = 0; virtual HRESULT STDMETHODCALLTYPE unused02() = 0;
+    virtual HRESULT STDMETHODCALLTYPE unused03() = 0; virtual HRESULT STDMETHODCALLTYPE unused04() = 0;
+    virtual HRESULT STDMETHODCALLTYPE unused05() = 0; virtual HRESULT STDMETHODCALLTYPE unused06() = 0;
+    virtual HRESULT STDMETHODCALLTYPE unused07() = 0; virtual HRESULT STDMETHODCALLTYPE unused08() = 0;
+    virtual HRESULT STDMETHODCALLTYPE unused09() = 0; virtual HRESULT STDMETHODCALLTYPE unused10() = 0;
+    virtual HRESULT STDMETHODCALLTYPE unused11() = 0; virtual HRESULT STDMETHODCALLTYPE unused12() = 0;
+    virtual HRESULT STDMETHODCALLTYPE unused13() = 0; virtual HRESULT STDMETHODCALLTYPE unused14() = 0;
+    virtual HRESULT STDMETHODCALLTYPE unused15() = 0; virtual HRESULT STDMETHODCALLTYPE unused16() = 0;
+    virtual HRESULT STDMETHODCALLTYPE unused17() = 0; virtual HRESULT STDMETHODCALLTYPE unused18() = 0;
+    virtual HRESULT STDMETHODCALLTYPE unused19() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetPersistedDefaultAudioEndpoint(UINT pid, EDataFlow, ERole, HSTRING device) = 0;
+};
+
+// Points `pid`'s future output at `endpoint`, or back at the default when
+// `endpoint` is empty. Fails until the process has an audio session.
+HRESULT persist_route(DWORD pid, const std::wstring &endpoint) {
+    const wchar_t *name = L"Windows.Media.Internal.AudioPolicyConfig";
+    HSTRING klass = nullptr, device = nullptr;
+    ComPtr<IAudioPolicyConfigFactory> policy;
+    HRESULT result = WindowsCreateString(name, static_cast<UINT32>(wcslen(name)), &klass);
+    if (SUCCEEDED(result)) result = RoGetActivationFactory(klass, __uuidof(IAudioPolicyConfigFactory), &policy);
+    std::wstring path = endpoint.empty() ? L"" : L"\\\\?\\SWD#MMDEVAPI#" + endpoint + L"#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+    if (SUCCEEDED(result) && !path.empty()) result = WindowsCreateString(path.c_str(), static_cast<UINT32>(path.size()), &device);
+    for (ERole role : {eConsole, eMultimedia})
+        if (SUCCEEDED(result)) result = policy->SetPersistedDefaultAudioEndpoint(pid, eRender, role, device);
+    if (device) WindowsDeleteString(device);
+    if (klass) WindowsDeleteString(klass);
+    return result;
+}
+
+struct Render {
+    ComPtr<IAudioClient> client;
+    ComPtr<IAudioRenderClient> out;
+    UINT32 size = 0;
+    bool started = false;
+    ~Render() { if (client) client->Stop(); }
+    void open(IMMDevice *device) {
+        WAVEFORMATEX format = stereo_float();
+        check(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client));
+        check(client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+            2000000, 0, &format, nullptr));
+        check(client->GetBufferSize(&size));
+        check(client->GetService(IID_PPV_ARGS(&out)));
+    }
+    void pause() {
+        if (!started) return;
+        check(client->Stop());
+        check(client->Reset());
+        started = false;
+    }
+    // Queues `frames` stereo frames; returns how many frames are now queued.
+    UINT32 write(const float *samples, UINT32 frames) {
+        UINT32 queued = 0;
+        check(client->GetCurrentPadding(&queued));
+        BYTE *data = nullptr;
+        if (queued == 0) {
+            // Started or ran dry: give the device a cushion of silence.
+            check(out->GetBuffer(TARGET, &data));
+            check(out->ReleaseBuffer(TARGET, AUDCLNT_BUFFERFLAGS_SILENT));
+            queued = TARGET;
+        }
+        if (queued > HIGH) {
+            UINT32 drop = std::min(frames, queued - TARGET);
+            samples += static_cast<size_t>(drop) * 2;
+            frames -= drop;
+        }
+        frames = std::min(frames, size - queued);
+        if (frames) {
+            check(out->GetBuffer(frames, &data));
+            std::copy_n(samples, static_cast<size_t>(frames) * 2, reinterpret_cast<float *>(data));
+            check(out->ReleaseBuffer(frames, 0));
+        }
+        if (!started) { check(client->Start()); started = true; }
+        return queued + frames;
+    }
+};
 }
 extern "C" int spotifast_soloist_audio(uint32_t pid, void *context, Control control, Process process, Event event) {
     HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(com)) return static_cast<int>(com);
     int result = 0;
+    bool rendering = false;
     try {
         Capture capture;
+        Render render;
+        ComPtr<IMMDeviceEnumerator> devices;
+        ComPtr<IMMDevice> virtual_device, output;
+        check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)));
+        find_devices(devices.Get(), virtual_device, output);
         auto activation = Make<Activation>();
         if (!activation || !activation->done.value || !capture.ready.value) throw E_OUTOFMEMORY;
         AUDIOCLIENT_ACTIVATION_PARAMS parameters{};
@@ -65,19 +248,14 @@ extern "C" int spotifast_soloist_audio(uint32_t pid, void *context, Control cont
         }
         check(activation->result);
         capture.client = activation->client;
-        WAVEFORMATEX format{};
-        format.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
-        format.nChannels = 2;
-        format.nSamplesPerSec = 48000;
-        format.wBitsPerSample = 32;
-        format.nBlockAlign = 8;
-        format.nAvgBytesPerSec = 384000;
+        WAVEFORMATEX format = stereo_float();
         check(capture.client->Initialize(AUDCLNT_SHAREMODE_SHARED,
             AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
             0, 0, &format, nullptr));
         check(capture.client->GetService(IID_PPV_ARGS(&capture.packets)));
         check(capture.client->SetEventHandle(capture.ready.value));
-        bool playing = false, routed = false;
+        bool playing = false, routed = false, decided = false;
+        uint32_t reported_delay = 0;
         std::vector<float> samples;
         samples.reserve(4800);
         while (!(control(context) & 1)) {
@@ -86,6 +264,7 @@ extern "C" int spotifast_soloist_audio(uint32_t pid, void *context, Control cont
                 if (wanted) check(capture.client->Start());
                 else {
                     check(capture.client->Stop());
+                    if (rendering) render.pause();
                     // Reset can succeed yet leave process loopback silent after
                     // Start on Windows. Drain pending packets without resetting
                     // the WASAPI client; event 2 still clears the Rust DSP/tap.
@@ -122,12 +301,43 @@ extern "C" int spotifast_soloist_audio(uint32_t pid, void *context, Control cont
                 if (!routed && std::any_of(samples.begin(), samples.end(), [](float x) { return x != 0.f; })) {
                     routed = true; event(context, 1);
                 }
-                if (control(context) & 2) process(context, samples.data(), samples.size(), 48000);
+                // Once Soloist plays, see where: on fxvad it needs our output;
+                // elsewhere, save the route for the next Soloist and ask for one.
+                if (routed && !decided) {
+                    decided = true;
+                    bool allowed = (control(context) & ROUTE_ALLOWED) != 0;
+                    if (virtual_device && plays_on(virtual_device.Get(), pid)) {
+                        bool opened = false;
+                        if (allowed && output) {
+                            try { render.open(output.Get()); opened = true; } catch (HRESULT) {}
+                        }
+                        if (opened) { rendering = true; event(context, RENDERING); }
+                        else { persist_route(pid, L""); event(context, ROUTE_FAILED); }
+                    } else if (virtual_device && allowed && output
+                               && SUCCEEDED(persist_route(pid, id_of(virtual_device.Get())))) {
+                        event(context, REROUTED);
+                    }
+                }
+                if (control(context) & 2) process(context, samples.data(), samples.size(), RATE);
+                if (rendering) {
+                    UINT32 queued = render.write(samples.data(), frames);
+                    uint32_t delay = queued * 1000 / RATE;
+                    if (delay > reported_delay + 5 || delay + 5 < reported_delay) {
+                        reported_delay = delay;
+                        event(context, DELAY | delay);
+                    }
+                }
                 check(capture.packets->GetNextPacketSize(&next));
             }
         }
     } catch (HRESULT error) { result = static_cast<int>(error); }
       catch (...) { result = static_cast<int>(E_FAIL); }
+    // A route that played and then broke would leave Soloist silent on fxvad:
+    // send it back to the default output and have it restarted there.
+    if (rendering && result != 0) {
+        persist_route(pid, L"");
+        event(context, ROUTE_FAILED);
+    }
     CoUninitialize();
     return result;
 }
