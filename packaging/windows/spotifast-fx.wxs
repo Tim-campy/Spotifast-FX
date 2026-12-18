@@ -1,0 +1,163 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spotifast FX's Windows Installer package (WiX Toolset 5), built by
+  build-fx-msi.py from a release binary:
+
+    python packaging\windows\build-fx-msi.py target\release\spotifast.exe dist\Spotifast-FX.msi 0.18.0-fx.1
+
+  One package, one administrator prompt: the program goes to
+  Program Files\Spotifast FX, and FxSound's fxvad virtual audio driver is
+  installed with it (fx-driver.c), unless it is already there. Windows makes
+  a new audio device the default output; the one from before is put back.
+  A driver that fails to install never fails the program's install: Soloist
+  then plays without the FX route, and the last page says so.
+
+  Uninstalling removes the driver only when this package installed it and
+  FxSound itself is not installed. Settings, caches and sign-ins live in the
+  user's folders, apart from Spotifast's, and are kept.
+
+  Separate from spotifast.wxs (Spotifast's own per-user package) so that
+  Spotifast's changes come in without conflicts.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <?define Identity = "Spotifast FX" ?>
+  <!-- Never change: it is how Windows tells an update from a new program. -->
+  <?define UpgradeCode = "{AE4A2143-E140-4854-A6B7-4DA97FB5978A}" ?>
+  <!-- FxSound's own package, found and never touched. -->
+  <?define FxSoundUpgradeCode = "{1CA2081B-0D5A-41DF-86E8-2788204CE340}" ?>
+  <?define Repository = "https://github.com/Tim-campy/Spotifast-FX" ?>
+
+  <Package
+    Name="$(Identity)"
+    Manufacturer="Spotifast FX contributors"
+    Version="$(Version)"
+    UpgradeCode="$(UpgradeCode)"
+    Scope="perMachine"
+    Language="1033"
+    Codepage="1252">
+    <SummaryInformation Description="$(Identity)"
+      Comments="Unofficial fork of Spotifast with FxSound's audio driver. GNU AGPL v3 or later." />
+
+    <MajorUpgrade
+      Schedule="afterInstallInitialize"
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Property Id="WINDOWSBUILD">
+      <RegistrySearch Id="WindowsBuild" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+        Name="CurrentBuildNumber" Type="raw" />
+    </Property>
+    <!-- Soloist's process capture needs build 20348 (Windows 11 or Server 2022). -->
+    <Launch Condition="Installed OR NOT WINDOWSBUILD OR WINDOWSBUILD &gt;= 20348"
+      Message="[ProductName] needs Windows 11." />
+
+    <Upgrade Id="$(FxSoundUpgradeCode)">
+      <UpgradeVersion Minimum="0.0.0" IncludeMinimum="yes" OnlyDetect="yes" Property="FXSOUNDINSTALLED" />
+    </Upgrade>
+
+    <Icon Id="spotifast.ico" SourceFile="$(Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="spotifast.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="$(Repository)" />
+    <Property Id="ARPHELPLINK" Value="$(Repository)/issues" />
+    <Property Id="ARPURLUPDATEINFO" Value="$(Repository)/releases" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" Sequence="execute" />
+    <!-- Replace every file, whatever its version or date. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="$(Identity)">
+        <Directory Id="DRIVERFOLDER" Name="driver" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
+      <Component>
+        <File Id="SpotifastExe" Source="$(Executable)" Name="spotifast.exe" KeyPath="yes" />
+      </Component>
+      <Component><File Source="$(Root)\README.md" /></Component>
+      <Component><File Source="$(Root)\LICENSE" /></Component>
+      <Component><File Source="$(Root)\LICENSE-MIT" /></Component>
+      <Component><File Source="$(Root)\NOTICE.md" /></Component>
+      <!-- Installed byte for byte: fxdevcon64 installs and removes the driver from here. -->
+      <Component Directory="DRIVERFOLDER"><File Source="$(Driver)\fxvad.inf" /></Component>
+      <Component Directory="DRIVERFOLDER"><File Source="$(Driver)\fxvad.sys" /></Component>
+      <Component Directory="DRIVERFOLDER"><File Source="$(Driver)\fxvadntamd64.cat" /></Component>
+      <Component Directory="DRIVERFOLDER"><File Source="$(Driver)\fxdevcon64.exe" /></Component>
+      <Component Directory="DRIVERFOLDER"><File Source="$(DriverOrigin)" Name="ORIGIN.md" /></Component>
+      <Component Directory="ProgramMenuFolder">
+        <Shortcut Id="StartMenuShortcut" Name="$(Identity)" Target="[#SpotifastExe]"
+          WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\$(Identity)\Installer" Name="StartMenuShortcut"
+          Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="SpotifastFX" Title="$(Identity)" AllowAbsent="no">
+      <ComponentGroupRef Id="Program" />
+    </Feature>
+
+    <!--
+      fx-driver.c. Not Spotifast's running-copy.c: it reads a write-protected
+      Program Files file as "running". A running copy is found by Windows
+      Installer's Restart Manager instead, whose dialog offers to close it.
+    -->
+    <Binary Id="CustomActions" SourceFile="$(CustomActions)" />
+
+    <CustomAction Id="FindFxDriver" BinaryRef="CustomActions" DllEntry="FindFxDriver"
+      Execute="immediate" Return="ignore" />
+    <CustomAction Id="RememberDefaultOutput" BinaryRef="CustomActions" DllEntry="RememberDefaultOutput"
+      Execute="immediate" Return="ignore" />
+    <CustomAction Id="InstallFxDriver" BinaryRef="CustomActions" DllEntry="InstallFxDriver"
+      Execute="deferred" Impersonate="no" Return="ignore" />
+    <!-- The default output is the user's: put back in the user's own context. -->
+    <CustomAction Id="RestoreDefaultOutput" BinaryRef="CustomActions" DllEntry="RestoreDefaultOutput"
+      Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="RemoveFxDriver" BinaryRef="CustomActions" DllEntry="RemoveFxDriver"
+      Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <SetProperty Id="InstallFxDriver" Value="[INSTALLFOLDER]" Before="InstallFxDriver" Sequence="execute"
+      Condition="NOT Installed AND NOT FXVADPRESENT" />
+    <SetProperty Id="RestoreDefaultOutput" Value="[FXPREVIOUSOUTPUT]" Before="RestoreDefaultOutput"
+      Sequence="execute" Condition="NOT Installed AND NOT FXVADPRESENT AND FXPREVIOUSOUTPUT" />
+    <SetProperty Id="RemoveFxDriver" Value="[INSTALLFOLDER]" Before="RemoveFxDriver" Sequence="execute"
+      Condition='REMOVE = "ALL" AND NOT UPGRADINGPRODUCTCODE AND NOT FXSOUNDINSTALLED' />
+
+    <InstallExecuteSequence>
+      <Custom Action="FindFxDriver" After="FindRelatedProducts" />
+      <Custom Action="RememberDefaultOutput" After="FindFxDriver" Condition="NOT Installed AND NOT FXVADPRESENT" />
+      <Custom Action="InstallFxDriver" After="InstallFiles" Condition="NOT Installed AND NOT FXVADPRESENT" />
+      <Custom Action="RestoreDefaultOutput" After="InstallFxDriver"
+        Condition="NOT Installed AND NOT FXVADPRESENT AND FXPREVIOUSOUTPUT" />
+      <!-- An update keeps the driver: only a real uninstall may remove it. -->
+      <Custom Action="RemoveFxDriver" Before="RemoveFiles"
+        Condition='REMOVE = "ALL" AND NOT UPGRADINGPRODUCTCODE AND NOT FXSOUNDINSTALLED' />
+    </InstallExecuteSequence>
+
+    <!-- After an interactive install: a missing driver is said on the last page. -->
+    <CustomAction Id="CheckFxDriverInstalled" BinaryRef="CustomActions" DllEntry="FindFxDriver"
+      Execute="immediate" Return="ignore" />
+    <SetProperty Id="WIXUI_EXITDIALOGOPTIONALTEXT" After="CheckFxDriverInstalled" Sequence="ui"
+      Condition="NOT Installed AND NOT FXVADPRESENT"
+      Value="The FxSound audio driver could not be installed, so Soloist plays without the equalizer. Install FxSound, or run this installer again." />
+    <InstallUISequence>
+      <Custom Action="CheckFxDriverInstalled" After="ExecuteAction" />
+    </InstallUISequence>
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(LicenseRtf)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch $(Identity)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#SpotifastExe]" />
+    <CustomAction Id="LaunchSpotifastFX" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixShellExec"
+      Impersonate="yes" />
+    <ui:WixUI Id="WixUI_Minimal" />
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchSpotifastFX" Order="1"
+        Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
+  </Package>
+</Wix>

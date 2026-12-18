@@ -6,3 +6,5 @@ assets/cast/** binary
 src/testdata/cast/** binary
 # The shipped skins are checked against their sources byte for byte.
 assets/skins/** -text
+# FxSound driver files ship byte for byte: any change breaks their signature.
+packaging/windows/driver/** binary

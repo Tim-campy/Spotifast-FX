@@ -261,3 +261,36 @@ is not reported playing 4 s after an accepted one. User tests: ending
 `soloist.exe` resumes the song; driver disabled while playing: the route
 is given up at 18:01:48, Soloist restarts on the normal output and the song
 resumes at 18:01:56; default output unchanged after re-enabling.
+
+## Phase 8: installer on the development PC (2026-12-18)
+
+`dist/Spotifast-FX-0.18.0-fx.1-x64.msi` (release build with MilkDrop), on
+this PC after removing the hand-installed driver. Verbose logs, lines the
+custom actions write:
+
+- Clean install: "fxvad device absent", "default output before: {…41baefc8…}"
+  (JBL), "fxdevcon64 install exited 0; device present", "default output put
+  back to {…41baefc8…} (0x00000000)". Afterwards the default is still the
+  JBL, the FxSound endpoint exists, and HKLM\SOFTWARE\Spotifast FX\Driver
+  InstalledByThisPackage = 1.
+- Uninstall: "pnputil /delete-driver oem80.inf /uninstall exited 0; device
+  gone", "fxvad device node removed"; Program Files folder and registry key
+  gone.
+- Update over an installed copy (same version): the driver is found and
+  kept; ownership is kept.
+
+Found while testing:
+- `fxdevcon64 remove root\fxvad` prints "Driver removal failed" on x64;
+  `pnputil /delete-driver <oemNN.inf> /uninstall` removes driver and
+  package, but leaves a driverless `ROOT\MEDIA\0000` node with hardware id
+  `Root\FXVAD` (the hardware id is `Root\FXVAD`, not `*DFX12` as CLAUDE.md
+  had it). The package now counts only a node with a driver as present,
+  removes driverless nodes before installing, and removes every node on
+  uninstall (DiUninstallDevice).
+- Spotifast's running-copy.c reported a closed app as running in
+  Program Files (write access is denied, not shared); the per-machine
+  package leaves it out and relies on Windows Installer's Restart Manager.
+
+Not tested: a machine with FxSound installed (kept on uninstall by
+FXSOUNDINSTALLED), a machine with Spotifast installed alongside, a
+standard (non-admin) user entering admin credentials.

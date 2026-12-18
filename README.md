@@ -1,3 +1,41 @@
+> [!IMPORTANT]
+> **This is Spotifast FX, an unofficial Windows fork of Spotifast.** It is
+> not made or supported by Spotifast's or FxSound's authors. Report its
+> problems [here](https://github.com/Tim-campy/Spotifast-FX/issues), never
+> to Spotifast.
+
+## Spotifast FX
+
+In Spotify Soloist mode, Spotifast on Windows can only watch Soloist's
+audio for the visualizers, so the Winamp miniplayer's equalizer, preamp,
+balance and mono/stereo buttons change nothing you hear. Spotifast FX sends
+Soloist, and only Soloist, to the silent virtual speaker of
+[FxSound](https://github.com/fxsound2/fxsound-app)'s audio driver, runs it
+through those controls, and plays it on your real speakers or headphones.
+Your default output device and every other app are left alone.
+
+**Install.** Needs Windows 11 (x64) and Spotify Premium for Soloist.
+
+1. Download `Spotifast-FX-<version>-x64.msi` from the
+   [releases](https://github.com/Tim-campy/Spotifast-FX/releases).
+2. Run it. The installer is not signed, so Windows SmartScreen says
+   "Windows protected your PC": choose **More info**, then **Run anyway**.
+3. Accept the administrator prompt: the one installer puts Spotifast FX in
+   `Program Files` and installs FxSound's signed audio driver with it.
+4. Start Spotifast FX, sign in and set up Soloist. On the first song,
+   Soloist restarts once (a few seconds of silence) to move onto the
+   virtual speaker; from then on, it starts there.
+
+If the driver cannot be installed, Spotifast FX still works, with Soloist
+playing without the equalizer. It keeps its settings apart from Spotifast's,
+so both can be installed. It does not update itself: install a new version
+from the releases page. Uninstalling removes the driver too, unless FxSound
+itself is installed or the driver was there before.
+
+Everything below is Spotifast's own README.
+
+---
+
 <p align="center">
   <img src="docs/assets/images/logo.svg" alt="Spotifast logo" width="88" height="88">
 </p>
